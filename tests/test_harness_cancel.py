@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
@@ -51,6 +52,39 @@ def make_repo(root: pathlib.Path) -> None:
 
 
 class RuntimeHelpers(unittest.TestCase):
+    def test_live_replace_retries_transient_windows_sharing_violation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            replace = pathlib.Path.replace
+            busy = PermissionError("live.json in use")
+            busy.winerror = 32
+            attempts = []
+
+            def replace_once_busy(source, target):
+                attempts.append(source)
+                if len(attempts) == 1:
+                    raise busy
+                return replace(source, target)
+
+            with mock.patch.object(pathlib.Path, "replace", replace_once_busy):
+                run_ctrl.write_live(run_dir, {"status": "running"})
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(run_ctrl.read_live(run_dir)["status"], "running")
+            self.assertEqual(list(run_dir.glob(".live.*.tmp")), [])
+
+    def test_live_replace_propagates_persistent_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp)
+            run_ctrl.write_live(run_dir, {"status": "running"})
+            busy = PermissionError("access denied")
+            busy.winerror = 5
+            with mock.patch.object(pathlib.Path, "replace", side_effect=busy) as replace:
+                with self.assertRaises(PermissionError):
+                    run_ctrl.write_live(run_dir, {"status": "completed"})
+            self.assertEqual(replace.call_count, 5)
+            self.assertEqual(run_ctrl.read_live(run_dir)["status"], "running")
+            self.assertEqual(list(run_dir.glob(".live.*.tmp")), [])
+
     def test_begin_register_cancel_finish(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = pathlib.Path(tmp) / "run-x"

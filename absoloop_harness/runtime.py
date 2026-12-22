@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import signal
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -50,26 +51,18 @@ def pid_alive(pid: Optional[int]) -> bool:
     return True
 
 
+# Windows can deny replacement while another lane has live.json open.
+# Writers also call read_live during their read-modify-write transaction.
+_live_lock = threading.RLock()
+
+
 def read_live(run_dir: pathlib.Path) -> Dict[str, Any]:
-    path = live_path(run_dir)
-    if not path.is_file():
-        return {}
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-_live_lock = None  # process-local lock; cross-process uses unique temp names
-
-
-def _get_live_lock():
-    global _live_lock
-    if _live_lock is None:
-        import threading
-        _live_lock = threading.Lock()
-    return _live_lock
+    with _live_lock:
+        try:
+            value = json.loads(live_path(run_dir).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
 
 
 def _write_live_unlocked(run_dir: pathlib.Path, payload: Dict[str, Any]) -> None:
@@ -81,7 +74,16 @@ def _write_live_unlocked(run_dir: pathlib.Path, payload: Dict[str, Any]) -> None
     tmp = run_dir / f".live.{os.getpid()}.{time.time_ns()}.tmp"
     try:
         tmp.write_text(body, encoding="utf-8")
-        tmp.replace(path)
+        # A separate status/cancel process is outside the thread lock.
+        # Retry only Windows access or sharing violations, never a provider.
+        for attempt in range(5):
+            try:
+                tmp.replace(path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                    raise
+                time.sleep(0.01 * 2 ** attempt)
     finally:
         if tmp.exists():
             try:
@@ -93,7 +95,7 @@ def _write_live_unlocked(run_dir: pathlib.Path, payload: Dict[str, Any]) -> None
 def write_live(run_dir: pathlib.Path, payload: Dict[str, Any]) -> None:
     """Atomically replace live.json. Unique temp names + a process lock keep
     parallel race/council lanes from clobbering each other's child lists."""
-    with _get_live_lock():
+    with _live_lock:
         _write_live_unlocked(run_dir, payload)
 
 
@@ -123,7 +125,7 @@ def begin_run(run_dir: pathlib.Path, *, run_id: str, strategy: str,
 
 def register_child(run_dir: pathlib.Path, *, role: str, provider: str,
                    pid: int, pgid: Optional[int] = None) -> None:
-    with _get_live_lock():
+    with _live_lock:
         live = read_live(run_dir) or {
             "run_id": run_dir.name, "status": "running",
             "orchestrator_pid": os.getpid(), "children": []}
@@ -142,7 +144,7 @@ def register_child(run_dir: pathlib.Path, *, role: str, provider: str,
 
 
 def unregister_child(run_dir: pathlib.Path, role: str) -> None:
-    with _get_live_lock():
+    with _live_lock:
         live = read_live(run_dir)
         if not live:
             return
@@ -152,7 +154,7 @@ def unregister_child(run_dir: pathlib.Path, role: str) -> None:
 
 
 def finish_run(run_dir: pathlib.Path, status: str) -> None:
-    with _get_live_lock():
+    with _live_lock:
         live = read_live(run_dir)
         if not live:
             live = {"run_id": run_dir.name, "children": []}
@@ -167,7 +169,7 @@ def request_cancel(run_dir: pathlib.Path) -> None:
     cancel_flag_path(run_dir).write_text(
         json.dumps({"requested_at": time.time(), "by_pid": os.getpid()}) + "\n",
         encoding="utf-8")
-    with _get_live_lock():
+    with _live_lock:
         live = read_live(run_dir)
         if live:
             live["cancel_requested"] = True

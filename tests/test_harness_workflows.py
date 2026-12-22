@@ -118,8 +118,12 @@ class RaceWorkflow(unittest.TestCase):
             orch = Orchestrator(root, fake_config("false"))
             manifest = orch.race(["grok", "codex"], "doomed", "edit")
             self.assertIsNone(manifest["selected_candidate"])
+            run_dir = root / ".absoloop" / "runs" / manifest["run_id"]
+            self.assertEqual(len(manifest["candidates"]), 2)
             for candidate in manifest["candidates"]:
-                self.assertEqual(candidate["status"], "failed")
+                log = run_dir / candidate["artifacts"]["stderr"]
+                detail = log.read_text(encoding="utf-8") if log.is_file() else "missing stderr"
+                self.assertEqual(candidate["status"], "failed", f"{candidate['role']}: {detail}")
 
 
 class ReviewWorkflow(unittest.TestCase):
