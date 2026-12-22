@@ -118,7 +118,7 @@ absoloop reject "guidance for the next iteration"
 Prefer the terminal? Launch with `absoloop --watch` to open the classic
 watcher in a new terminal instead of the browser UI, or use the gear menu in
 the ZComb dashboard (**Monitor → Watcher (CLI)**) — that opens `absoloop
-watch` in a terminal and stays your default for new missions until you switch
+watch` in a terminal and stays the default for this project until you switch
 back.
 
 Exit codes from the runner: `0` completed · `3` awaiting approval ·

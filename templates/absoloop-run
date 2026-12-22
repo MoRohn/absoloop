@@ -213,6 +213,7 @@ class State:
     latest_checkpoint: str | None = None
     stop_reason: str | None = None
     human_feedback: str | None = None
+    final_report_iteration: int | None = None
 
 
 @dataclass
@@ -223,6 +224,29 @@ class AgentRun:
     limit_reached: str | None
     output_path: pathlib.Path
     tokens: int | None = None  # total tokens processed, when the engine reported usage
+
+
+def claude_limit_reason(payload: dict[str, Any] | None) -> str | None:
+    """Normalize Claude terminal limits, including 429s mislabeled success.
+
+    Claude Code can emit ``subtype: success`` together with ``is_error: true``
+    and HTTP 429 when the account/session quota is exhausted. Treat that as a
+    provider limit so the outer loop does not spend every remaining iteration
+    retrying an unavailable provider.
+    """
+    if not isinstance(payload, dict) or not payload.get("is_error"):
+        return None
+    if str(payload.get("api_error_status")) == "429":
+        return "provider_rate_limit"
+    subtype = str(payload.get("subtype", ""))
+    return subtype if subtype.startswith("error_") else "provider_error"
+
+
+def terminal_provider_block(run: AgentRun) -> str | None:
+    """Return a fail-closed reason for a provider condition needing user action."""
+    if run.limit_reached == "provider_rate_limit":
+        return run.limit_reached
+    return None
 
 
 def fmt_tokens(tokens: Any) -> str:
@@ -465,12 +489,23 @@ def agent_structured(out_path: pathlib.Path) -> dict[str, Any] | None:
     codex's ``-o`` file, which is the structured result itself."""
     try:
         payload = json.loads(out_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):
         return None
     structured = payload.get("structured_output")
     return structured if isinstance(structured, dict) else payload
+
+
+GROK_UNREADABLE_SUMMARY = "grok produced no schema-valid JSON result"
+
+
+def agent_summary(path: pathlib.Path) -> str:
+    result = agent_structured(path) or {}
+    summary = result.get("summary")
+    if not isinstance(summary, str) or summary == GROK_UNREADABLE_SUMMARY:
+        return ""
+    return summary.strip()
 
 
 def _clean_list(value: Any, limit: int) -> tuple[list[str], int]:
@@ -499,7 +534,7 @@ def render_agent_report(out_path: pathlib.Path, label: str) -> None:
         payload = {}
 
     done = structured.get("done")
-    if isinstance(done, bool):
+    if isinstance(done, bool) and label != "reporter":
         claim = tint("ok", "reports DONE") if done else "reports not done yet"
         say(f"{label} {claim}", "bold" if done else None)
 
@@ -1109,8 +1144,7 @@ def run_claude(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
 
     exact = payload.get("total_cost_usd") if payload else None
     cost_is_exact = isinstance(exact, (int, float))
-    subtype = str(payload.get("subtype", "")) if payload else ""
-    limit = subtype if payload and payload.get("is_error") and subtype.startswith("error_") else None
+    limit = claude_limit_reason(payload)
     usage = payload.get("usage") if payload else None
     tokens = None
     if isinstance(usage, dict):
@@ -1140,6 +1174,9 @@ def run_claude(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
     if run.limit_reached in ("error_max_budget_usd", "error_max_turns"):
         say(f"{label}: hint — the run was terminated by its own budget before it "
             "could finish; consider raising claude.builder limits in .absoloop/runtime.json")
+    elif run.limit_reached == "provider_rate_limit":
+        say(f"{label}: provider/session limit reached — stopping the outer loop "
+            "until the provider resets or the operator switches engines", "warn")
     append_ledger({
         "type": "agent_run",
         "engine": "claude",
@@ -1334,6 +1371,11 @@ def run_grok(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
         f"contents of that file. Also print the same JSON object as your final "
         f"message so the loop can recover it if the file write fails.\n"
     )
+    if profile == "read":
+        result_instruction = (
+            f"\n\nReturn only a JSON object matching the schema at `{schema_path}` "
+            "in your final message. Do not write any files.\n"
+        )
     prompt_path = out_path.with_suffix(".prompt.md")
     prompt_path.write_text(prompt.rstrip() + result_instruction, encoding="utf-8")
     command = [
@@ -1397,7 +1439,7 @@ def run_grok(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
 
     # Prefer a file the agent wrote; fall back to JSON embedded in streamed text.
     structured: dict[str, Any] | None = None
-    if out_path.is_file():
+    if profile != "read" and out_path.is_file():
         try:
             candidate = json.loads(out_path.read_text(encoding="utf-8"))
             if isinstance(candidate, dict):
@@ -1411,7 +1453,7 @@ def run_grok(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
     if structured is None:
         out_path.write_text(json.dumps({
             "done": False,
-            "summary": "grok produced no schema-valid JSON result",
+            "summary": GROK_UNREADABLE_SUMMARY,
             "changed_artifacts": [],
             "commands_run": [],
             "evidence": [],
@@ -1533,7 +1575,8 @@ def run_critic(engine: str, runtime: dict[str, Any], state: State,
         except (OSError, json.JSONDecodeError):
             candidate = None
 
-    if isinstance(candidate, dict) and candidate.get("recommendation") in {"PASS", "HOLD", "REJECT"}:
+    if (run.exit_code == 0 and not run.limit_reached and isinstance(candidate, dict)
+            and candidate.get("recommendation") in {"PASS", "HOLD", "REJECT"}):
         verdict = candidate
         style = {"PASS": "ok", "HOLD": "warn", "REJECT": "err"}[verdict["recommendation"]]
         say(f"critic verdict: {verdict['recommendation']} — {verdict.get('summary', '')[:200]}", style)
@@ -1582,6 +1625,9 @@ def final_acceptance(runtime: dict[str, Any], state: State, engine: str,
     if not run.cost_is_exact:
         state.inexact_cost_events += 1
     report_spend(state, runtime)
+    provider_block = terminal_provider_block(run)
+    if provider_block:
+        return provider_block, "BLOCKED"
     if verdict is None:
         # An unreadable critic is ERROR, not PASS (Section 14.5).
         return "critic_unavailable", "BLOCKED"
@@ -1742,9 +1788,12 @@ def write_report(runtime: dict[str, Any], state: State) -> pathlib.Path:
         "",
         "---",
         "",
-        "## Run arc",
-        "",
     ]
+    if state.latest_agent_result:
+        summary = agent_summary(ROOT / state.latest_agent_result)
+        if summary:
+            lines += ["## Agent summary", "", summary, "", "---", ""]
+    lines += ["## Run arc", ""]
     try:
         ledger_lines = LEDGER_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -1908,9 +1957,95 @@ def chime_mission(status: str, mission_id: str = "", detail: str = "") -> None:
                 pass
 
 
-def stop(state: State, reason: str, status: str, runtime: dict[str, Any]) -> int:
+def final_report_run(runtime: dict[str, Any], state: State, engine: str,
+                     model: str = "") -> None:
+    """One last read-only agent run so the final report has a real summary.
+
+    Runs when the mission stops on an exhausted budget AND the latest agent
+    result carries no readable structured summary (e.g. the builder was cut
+    off by a limit before it could emit its JSON — report.md would otherwise
+    say nothing about what actually happened).
+
+    This run is deliberately EXEMPT from the mission cost/wall caps: the caps
+    bound the mission's build work, not the accounting of what happened. It
+    stays bounded by the engine's small read-only critic limits, and its cost
+    is still added to the mission total so the overrun is visible.
+    Disable with "report_beyond_budget": false in runtime.json.
+    """
+    if (runtime.get("report_beyond_budget", True) is not True or not state.iteration
+            or state.final_report_iteration == state.iteration):
+        return
+    if state.latest_agent_result and agent_summary(ROOT / state.latest_agent_result):
+        return
+
+    # Persist the attempt before launching. Resuming an exhausted mission
+    # must never buy a second report for the same builder iteration.
+    state.final_report_iteration = state.iteration
+    checkpoint(state, "pre-report")
+
+    say("budget exhausted before a readable agent report — running one final "
+        "read-only report pass beyond the mission budget "
+        '(disable with "report_beyond_budget": false in runtime.json)', "warn")
+    MONITOR.update(phase="final report", agent="reporter",
+                   agent_started=time.time())
+    prompt = (
+        "You are writing the final mission report. The mission loop has "
+        "stopped because its budget is exhausted; no further build work is "
+        "allowed. Do NOT edit any files. Inspect the working tree and the "
+        "iteration artifacts under .absoloop/tmp/ (prompts, agent results, "
+        "logs) to determine what was actually accomplished.\n\n"
+        f"Mission objective:\n{str(runtime.get('objective') or '').strip()}\n\n"
+        f"Definition of done: {json.dumps(runtime.get('definition_of_done', []))}\n\n"
+        "Return schema-valid JSON describing the real state of the work:\n"
+        "- summary: what was accomplished and what remains (concise, specific)\n"
+        "- changed_artifacts: files created or modified for the mission\n"
+        "- commands_run: read-only checks you ran and what they showed\n"
+        "- evidence: paths to screenshots or other proof, when present\n"
+        "- risks: known gaps, untested areas, or partial work\n"
+        "- done: true ONLY if the definition of done is genuinely met; "
+        "otherwise false\n"
+    )
+    out_path = TMP / f"iteration-{state.iteration:04d}-final-report-agent-result.json"
+    # Critic budgets are configurable, but the reporter must stay read-only.
+    cfg = dict(runtime[engine]["critic"])
+    out_path.unlink(missing_ok=True)  # an extension may reuse iteration numbers
+    if engine == "claude":
+        cfg["permission_mode"] = "plan"
+        run = run_claude(prompt, cfg, out_path, label="reporter", model=model)
+    elif engine == "grok":
+        cfg["permission_profile"] = "read"
+        run = run_grok(prompt, cfg, out_path, label="reporter", model=model)
+    else:
+        cfg["sandbox"] = "read-only"
+        run = run_codex(prompt, cfg, runtime["codex"].get("pricing"), out_path,
+                        RESULT_SCHEMA, label="reporter", model=model)
+
+    state.cost_usd += run.cost_usd
+    state.tokens_total += run.tokens or 0
+    if not run.cost_is_exact:
+        state.inexact_cost_events += 1
+    cap = float(runtime.get("max_cost_usd", 0))
+    over = state.cost_usd - cap
+    say(f"final report pass cost ${run.cost_usd:.2f} — mission total "
+        f"${state.cost_usd:.2f}"
+        + (f" (${over:.2f} over the ${cap:.2f} cap)" if over > 0 else ""),
+        "dim")
+    MONITOR.update(cost_usd=round(state.cost_usd, 4),
+                   tokens_total=state.tokens_total, agent=None)
+    render_agent_report(out_path, "reporter")
+    if run.exit_code == 0 and not run.limit_reached and agent_summary(out_path):
+        state.latest_agent_result = str(out_path.relative_to(ROOT))
+
+
+def stop(state: State, reason: str, status: str, runtime: dict[str, Any],
+         engine: str = "", model: str = "") -> int:
     state.stop_reason = reason
     state.status = status
+    if status == "BUDGET_EXHAUSTED" and engine:
+        try:
+            final_report_run(runtime, state, engine, model=model)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            say(f"Final report pass unavailable ({exc}). Saving the mission as-is.", "warn")
     checkpoint(state, "terminal")
     append_ledger({"type": "mission_stop", "reason": reason, "status": status})
     MONITOR.update(phase="stopped", status=status, stop_reason=reason,
@@ -2033,20 +2168,7 @@ def main() -> int:
 
     last_tree = tree_fingerprint()
 
-    while state.iteration < int(runtime["max_iterations"]):
-        if time.time() - state.started_at >= max_wall:
-            # Resume keeps started_at — if the cap was already spent, say so
-            # clearly instead of looking like a brand-new zero-work failure.
-            if state.status == "BUDGET_EXHAUSTED" or (
-                    state.iteration and time.time() - state.started_at > max_wall + 1):
-                say("wall-clock budget already exhausted — use 'absoloop extend' "
-                    "for a follow-on run with fresh budgets, or raise "
-                    "max_wall_seconds in .absoloop/runtime.json then resume",
-                    "err")
-            return stop(state, "wall_clock_budget", "BUDGET_EXHAUSTED", runtime)
-        if state.cost_usd >= float(runtime["max_cost_usd"]):
-            return stop(state, "cost_budget", "BUDGET_EXHAUSTED", runtime)
-
+    while True:
         # Re-read the mission config so an operator fix to budgets takes
         # effect on the next iteration instead of being silently ignored for
         # the rest of the run.
@@ -2056,6 +2178,23 @@ def main() -> int:
             check_timeout = min(900, int(max_wall))
         except (OSError, json.JSONDecodeError):
             say("warning: runtime.json unreadable right now — keeping previous config")
+
+        if state.iteration >= int(runtime["max_iterations"]):
+            break
+        if time.time() - state.started_at >= max_wall:
+            # Resume keeps started_at — if the cap was already spent, say so
+            # clearly instead of looking like a brand-new zero-work failure.
+            if state.status == "BUDGET_EXHAUSTED" or (
+                    state.iteration and time.time() - state.started_at > max_wall + 1):
+                say("wall-clock budget already exhausted — use 'absoloop extend' "
+                    "for a follow-on run with fresh budgets, or raise "
+                    "max_wall_seconds in .absoloop/runtime.json then resume",
+                    "err")
+            return stop(state, "wall_clock_budget", "BUDGET_EXHAUSTED", runtime,
+                        engine=args.engine, model=model)
+        if state.cost_usd >= float(runtime["max_cost_usd"]):
+            return stop(state, "cost_budget", "BUDGET_EXHAUSTED", runtime,
+                        engine=args.engine, model=model)
 
         state.iteration += 1
         state.status = "EXECUTING"
@@ -2142,6 +2281,13 @@ def main() -> int:
             append_ledger({"type": "bounded_agent_failure", "iteration": state.iteration,
                            "exit_code": run.exit_code, "limit_reached": run.limit_reached})
 
+        provider_block = terminal_provider_block(run)
+        if provider_block:
+            # Retrying an account/session 429 cannot make progress and can burn
+            # the entire iteration budget in seconds. Preserve the checkpoint
+            # and require an explicit resume or engine switch after reset.
+            return stop(state, provider_block, "BLOCKED", runtime)
+
         structured = agent_structured(result_path)
         builder_done = (run.exit_code == 0 and not run.limit_reached
                         and isinstance(structured, dict)
@@ -2196,7 +2342,8 @@ def main() -> int:
         if state.repeated_failure_count >= int(runtime["no_progress_window"]):
             return stop(state, "no_progress_window", "BLOCKED", runtime)
 
-    return stop(state, "iteration_budget", "BUDGET_EXHAUSTED", runtime)
+    return stop(state, "iteration_budget", "BUDGET_EXHAUSTED", runtime,
+                engine=args.engine, model=model)
 
 
 if __name__ == "__main__":

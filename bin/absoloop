@@ -876,6 +876,9 @@ def next_step_hint(state: dict) -> str:
                 ".absoloop/runtime.json, then 'absoloop resume' — or "
                 "'absoloop extend' for a follow-on run with fresh budgets")
     if status == "BLOCKED":
+        if state.get("stop_reason") == "provider_rate_limit":
+            return ("wait for the provider limit to reset, then 'absoloop resume', "
+                    "or resume with --engine and another available provider")
         return ("inspect stop_reason and the latest logs, fix the cause (or "
                 "'absoloop reject \"guidance\"'), then 'absoloop resume'")
     if status == "STOPPED":
@@ -2877,7 +2880,7 @@ def main(argv: list[str]) -> int:
     use_web_briefing = (interactive and node_ok
                         and not args.cli and not args.watch
                         and not args.yes and not args.no_start
-                        and monitor_pref != "watch")
+                        and (want_zcomb or monitor_pref != "watch"))
 
     # Only ask for the one thing we cannot invent: the objective. The web
     # Launch window collects it itself, so only the terminal path asks here.

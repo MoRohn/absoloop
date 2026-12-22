@@ -160,5 +160,42 @@ class StateShape(unittest.TestCase):
         self.assertEqual(asdict(clone), asdict(state))
 
 
+class ProviderFailureClassification(unittest.TestCase):
+    def test_claude_http_429_is_a_terminal_provider_rate_limit(self):
+        payload = {
+            "type": "result",
+            "subtype": "success",
+            "is_error": True,
+            "api_error_status": 429,
+            "terminal_reason": "api_error",
+            "result": "You've hit your session limit · resets 1:10pm",
+        }
+        self.assertEqual(run.claude_limit_reason(payload), "provider_rate_limit")
+
+    def test_claude_budget_limit_keeps_its_existing_reason(self):
+        payload = {
+            "type": "result",
+            "subtype": "error_max_budget_usd",
+            "is_error": True,
+        }
+        self.assertEqual(run.claude_limit_reason(payload),
+                         "error_max_budget_usd")
+
+    def test_only_provider_rate_limits_fail_closed_without_another_iteration(self):
+        rate_limited = run.AgentRun(
+            exit_code=0, cost_usd=0, cost_is_exact=True,
+            limit_reached="provider_rate_limit",
+            output_path=run.pathlib.Path("result.json"),
+        )
+        timed_out = run.AgentRun(
+            exit_code=124, cost_usd=5, cost_is_exact=False,
+            limit_reached="wall_timeout",
+            output_path=run.pathlib.Path("result.json"),
+        )
+        self.assertEqual(run.terminal_provider_block(rate_limited),
+                         "provider_rate_limit")
+        self.assertIsNone(run.terminal_provider_block(timed_out))
+
+
 if __name__ == "__main__":
     unittest.main()

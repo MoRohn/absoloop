@@ -87,6 +87,7 @@ class SupervisedProcess:
     _proc: Optional[subprocess.Popen] = field(default=None, repr=False)
     _cancelled: bool = field(default=False, repr=False)
     _timed_out: bool = field(default=False, repr=False)
+    _stderr_thread: Optional[threading.Thread] = field(default=None, repr=False)
     _stderr_chunks: List[str] = field(default_factory=list, repr=False)
     _started_at: float = 0.0
 
@@ -125,7 +126,8 @@ class SupervisedProcess:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.PIPE if self.stdin_text is not None else subprocess.DEVNULL,
             **popen_kwargs)
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
+        self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_thread.start()
         if self.stdin_text is not None:
             threading.Thread(target=self._feed_stdin, daemon=True).start()
         return self
@@ -133,16 +135,16 @@ class SupervisedProcess:
     def _feed_stdin(self) -> None:
         assert self._proc is not None and self._proc.stdin is not None
         try:
-            self._proc.stdin.write(self.stdin_text or "")
-            self._proc.stdin.close()
+            with self._proc.stdin as stream:
+                stream.write(self.stdin_text or "")
         except OSError:
             pass
 
     def _drain_stderr(self) -> None:
         assert self._proc is not None and self._proc.stderr is not None
         try:
-            for line in self._proc.stderr:
-                self._stderr_chunks.append(line)
+            with self._proc.stderr as stream:
+                self._stderr_chunks.extend(stream)
         except (OSError, ValueError):
             pass
 
@@ -153,9 +155,13 @@ class SupervisedProcess:
         watchdog = threading.Thread(target=self._watchdog, args=(deadline,), daemon=True)
         watchdog.start()
         assert self._proc.stdout is not None
-        for line in self._proc.stdout:
-            yield line.rstrip("\n")
+        with self._proc.stdout as stream:
+            for line in stream:
+                yield line.rstrip("\n")
         self._proc.wait()
+        # Drain the last diagnostics before outcome() snapshots stderr.
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=1)
 
     def jsonl_events(self) -> Iterator[Dict[str, Any]]:
         """Parsed JSON objects from stdout. Non-JSON and partial lines are

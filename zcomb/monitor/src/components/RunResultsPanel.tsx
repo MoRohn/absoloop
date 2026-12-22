@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ProposedExtension, RunResults } from '../hooks/usePolling';
 import { triggerAction } from './MissionControls';
 
@@ -28,6 +28,7 @@ const STOP_REASON_LABELS: Record<string, string> = {
   human_approved: 'You approved this run',
   human_aborted: 'Aborted by operator',
   critic_reject: 'Critic rejected the result',
+  provider_rate_limit: 'Provider limit reached. Wait for a reset or switch engines.',
   critic_unavailable: 'Critic could not be read',
   critic_findings_not_converging: 'Critic findings not converging',
   integrity_violation: 'Integrity check failed',
@@ -295,24 +296,7 @@ export function RunResultsPanel({
   const summaryLong = summary.length > 180;
   const finishedAt = formatFinishedAt(runResults?.updatedAt, runResults?.clock);
 
-  const collapsedLine = useMemo(() => {
-    const parts: string[] = [];
-    if (recommendation) parts.push(verdictTone.label);
-    if (status) parts.push(statusMeta.label);
-    if (runResults?.spend) {
-      parts.push(
-        `${formatCostWithTokens(
-          runResults.spend.costUsd,
-          runResults.spend.tokensTotal,
-        )} · ${spendPct}% budget`,
-      );
-    }
-    if (finishedAt) parts.push(`Finished ${finishedAt}`);
-    return parts.join('  ·  ');
-  }, [
-    recommendation, verdictTone.label, status, statusMeta.label,
-    runResults?.spend, spendPct, finishedAt,
-  ]);
+  const collapsedLine = stopReason || summary;
 
   if (!available || !runResults) return null;
 
@@ -457,7 +441,7 @@ export function RunResultsPanel({
               </span>
             )}
           </div>
-          {!open && (
+          {!open && collapsedLine && (
             <div style={{
               fontSize: 12,
               color: mutedColor,
@@ -465,48 +449,23 @@ export function RunResultsPanel({
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
             }}>
-              {collapsedLine || 'Critic, spend, and stop summary'}
+              {collapsedLine}
             </div>
           )}
         </div>
 
-        {!open && (
+        {!open && spend && (
           <div style={{
             textAlign: 'right',
             flexShrink: 0,
             fontVariantNumeric: 'tabular-nums',
           }}>
-            {spend ? (
-              <>
-                <div style={{ fontSize: 14, fontWeight: 700, color: textColor }}>
-                  {formatCostWithTokens(spend.costUsd, spend.tokensTotal)}
-                </div>
-                <div style={{ fontSize: 10, color: spendColor, fontWeight: 700 }}>
-                  {spendPct}% used
-                </div>
-              </>
-            ) : finishedAt ? (
-              <>
-                <div style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  letterSpacing: '0.08em',
-                  textTransform: 'uppercase',
-                  color: mutedColor,
-                }}>
-                  Finished
-                </div>
-                <div style={{
-                  marginTop: 2,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: textColor,
-                }}>
-                  {finishedAt}
-                </div>
-              </>
-            ) : null}
+            <div style={{ fontSize: 14, fontWeight: 700, color: textColor }}>
+              {formatCostWithTokens(spend.costUsd, spend.tokensTotal)}
+            </div>
+            <div style={{ fontSize: 10, color: spendColor, fontWeight: 700 }}>
+              {spendPct}% used
+            </div>
           </div>
         )}
       </button>

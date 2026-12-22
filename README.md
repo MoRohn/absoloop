@@ -59,7 +59,7 @@ your ledger.
 |---|---|
 | **Evidence-gated** | Narratives and “looks good” diffs are not acceptance. |
 | **Adversarial critic** | A read-only reviewer tries to *disprove* the result. |
-| **Hard budgets** | Iterations, wall clock, and dollars — resume or extend anytime. |
+| **Mission budgets** | Limit iterations, time and spend. A [read-only final report](docs/mission-loop.md#budget-and-provider-stops) can add cost unless disabled. |
 | **Provider-native** | Grok Build, Claude Code, and Codex keep their own auth, tools, and sessions. |
 | **Two-layer teams** | Absoloop owns outer orchestration; each builder fans out with native Agent Teams / subagents. |
 | **Observable** | ZComb Kanban UI opens by default on launch (terminal `watch` via `--watch` or the gear menu) + Markdown report. |
@@ -226,7 +226,7 @@ Use `absoloop zcomb` anytime to open the dashboard without starting a mission.
 
 **Switching monitors:** the gear menu in the UI has a **Monitor** setting —
 picking *Watcher (CLI)* opens `absoloop watch` in a new terminal and makes the
-watcher the default for new missions (persisted in
+watcher the default for this project (persisted in
 `.absoloop/zcomb/ui-settings.json`) until you switch back. `--zcomb` still
 forces the UI for a single launch; `--watch` does the same for the watcher.
 Details: [`zcomb/README.md`](zcomb/README.md) · [`docs/mission-loop.md`](docs/mission-loop.md).

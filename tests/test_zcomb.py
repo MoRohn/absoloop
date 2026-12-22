@@ -23,7 +23,57 @@ def _write(path: pathlib.Path, payload) -> None:
         path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+class MonitorSwitchTests(unittest.TestCase):
+    def test_switch_round_trip_preserves_other_settings_and_is_project_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            _write(zcomb.ui_settings_path(project), {"theme": "light", "model": "best"})
+            with mock.patch.object(zcomb, "open_watcher_terminal", return_value={"ok": True}) as launch:
+                self.assertTrue(zcomb.switch_monitor(project, "watch")["ok"])
+                self.assertEqual(zcomb.load_loop_settings(project)["settings"]["monitor"], "watch")
+                self.assertEqual(zcomb.monitor_preference(project / "other"), "zcomb")
+                self.assertTrue(zcomb.switch_monitor(project, "zcomb")["ok"])
+                launch.assert_called_once_with(project)
+            self.assertEqual(zcomb.monitor_preference(project), "zcomb")
+            self.assertEqual(zcomb.read_ui_settings(project)["theme"], "light")
+            self.assertEqual(zcomb.read_ui_settings(project)["model"], "best")
+
+    def test_failed_launch_and_unknown_mode_leave_default_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            with mock.patch.object(zcomb, "open_watcher_terminal", return_value={"ok": False}) as launch:
+                self.assertFalse(zcomb.switch_monitor(project, "unsupported")["ok"])
+                self.assertFalse(zcomb.switch_monitor(project, "watch")["ok"])
+                launch.assert_called_once_with(project)
+            self.assertFalse(zcomb.ui_settings_path(project).exists())
+
+
 class BridgeStateTests(unittest.TestCase):
+    def setUp(self):
+        # These are offline fixtures, even on machines with authenticated CLIs.
+        worker = mock.patch.object(zcomb, "_kick_extension_worker")
+        self.worker = worker.start()
+        self.addCleanup(worker.stop)
+        mode = mock.patch.dict(os.environ, {"ABSOLOOP_EXTEND_PROPOSE": ""})
+        mode.start()
+        self.addCleanup(mode.stop)
+
+    def test_budget_and_provider_stops_use_local_extension_suggestions(self):
+        for status, reason in (("BLOCKED", "provider_rate_limit"),
+                               ("BUDGET_EXHAUSTED", "iteration_budget")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                project = pathlib.Path(tmp)
+                _write(project / ".absoloop/runtime.json", {"objective": "fix a bug"})
+                _write(project / ".absoloop/state.json", {
+                    "mission_id": "test", "status": status, "stop_reason": reason,
+                    "iteration": 1, "started_at": time.time() - 10,
+                })
+                result = zcomb.build_bridge_state(project)["runResults"]
+                self.assertEqual(result["proposedExtension"]["source"], "heuristic")
+                self.assertEqual(result["proposedExtension"]["status"], "ready")
+                self.worker.assert_not_called()
+
+
     def test_empty_project_placeholder(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = pathlib.Path(tmp)

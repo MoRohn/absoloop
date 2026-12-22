@@ -124,6 +124,7 @@ class MissionReport:
     agent_summaries: List[str] = field(default_factory=list)  # legacy: headlines
     critic_path: str = ""
     latest_agent_path: str = ""
+    final_summary: str = ""
     next_step: str = ""
     wall_seconds: float = 0.0
     max_wall_seconds: float = 0.0
@@ -315,6 +316,8 @@ def _iter_gist(summary: str, *, max_len: int = 72) -> str:
 def _role_and_iteration(result_rel: str) -> Tuple[str, Optional[int]]:
     name = pathlib.Path(result_rel or "").name.lower()
     role = "critic" if "critic" in name else "builder"
+    if name.endswith("-final-report-agent-result.json"):
+        role = "reporter"
     match = _ITER_RE.search(result_rel or "")
     iteration = int(match.group(1)) if match else None
     return role, iteration
@@ -341,7 +344,7 @@ def _load_agent_structured(
     path = target / result_rel
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}, {}
     if not isinstance(payload, dict):
         return {}, {}
@@ -679,7 +682,10 @@ def _timeline_from_ledger(
             role, iteration = _role_and_iteration(result_rel)
             structured, _payload = _load_agent_structured(target, result_rel)
 
-            if role == "builder":
+            if role == "reporter":
+                status_label = ""
+                tone = "warn" if exit_code or limit_reached else "neutral"
+            elif role == "builder":
                 status_label, tone = _builder_status(
                     exit_code=exit_code,
                     limit_reached=limit_reached,
@@ -705,7 +711,7 @@ def _timeline_from_ledger(
                 headline = f"Agent exited with code {exit_code}."
 
             iter_label = f"Iteration {iteration}" if iteration is not None else "Agent"
-            role_label = "Builder" if role == "builder" else "Critic"
+            role_label = "Final report" if role == "reporter" else role.title()
             title = f"{iter_label} · {role_label}"
             if status_label:
                 title = f"{title} · {status_label}"
@@ -731,6 +737,9 @@ def _timeline_from_ledger(
 
             stats["agent_runs"] += 1
             stats["wall_seconds"] += wall
+            # Include reporter usage in totals, never as build or review work.
+            if role == "reporter":
+                continue
             highlight = AgentHighlight(
                 ts=ts,
                 role=role,
@@ -865,6 +874,11 @@ def collect_report(project: pathlib.Path) -> Optional[MissionReport]:
     status = str(state.get("status") or "IDLE")
     git_files, skills = _split_files_and_skills(_git_changed_paths(target))
     changed_files = _select_changed_files(git_files, highlights)
+    latest = str(state.get("latest_agent_result") or "")
+    final_summary = ""
+    if status == "BUDGET_EXHAUSTED" and _role_and_iteration(latest)[0] == "reporter":
+        result, _ = _load_agent_structured(target, latest)
+        final_summary = result.get("summary", "")
 
     return MissionReport(
         project=target,
@@ -888,7 +902,8 @@ def collect_report(project: pathlib.Path) -> Optional[MissionReport]:
         highlights=highlights,
         agent_summaries=list(stats.get("summaries") or []),
         critic_path=str(state.get("latest_critic_findings") or ""),
-        latest_agent_path=str(state.get("latest_agent_result") or ""),
+        latest_agent_path=latest,
+        final_summary=final_summary,
         next_step=_next_step(status),
         wall_seconds=float(stats.get("wall_seconds") or 0),
         max_wall_seconds=float(runtime.get("max_wall_seconds") or 0),
@@ -1703,6 +1718,8 @@ def _latest_builder(report: MissionReport) -> Optional[AgentHighlight]:
 
 
 def _outcome_line(report: MissionReport) -> str:
+    if report.final_summary:
+        return report.final_summary
     critic = _latest_critic(report)
     builder = _latest_builder(report)
     if critic and critic.headline:

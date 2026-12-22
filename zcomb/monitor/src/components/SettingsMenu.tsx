@@ -46,6 +46,29 @@ export async function saveSettings(body: {
   };
 }
 
+export async function switchMonitor(monitor: 'zcomb' | 'watch'): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  try {
+    const res = await fetch('/api/monitor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monitor }),
+    });
+    const payload = await res.json().catch(() => null);
+    if (!res.ok || payload?.ok !== true || payload.monitor !== monitor) {
+      return {
+        ok: false,
+        message: payload?.error || `Could not confirm monitor change (HTTP ${res.status})`,
+      };
+    }
+    return { ok: true, message: payload.message || 'Monitor updated' };
+  } catch {
+    return { ok: false, message: 'Could not reach the dashboard server' };
+  }
+}
+
 async function fetchSettings(): Promise<LoopSettings | null> {
   try {
     const res = await fetch('/api/settings');
@@ -81,6 +104,8 @@ export function SettingsMenu({
   const [draftTheme, setDraftTheme] = useState<'dark' | 'light'>(darkMode ? 'dark' : 'light');
   const [draftEngine, setDraftEngine] = useState('');
   const [draftModel, setDraftModel] = useState('');
+  const [monitor, setMonitor] = useState<'zcomb' | 'watch'>('zcomb');
+  const [monitorBusy, setMonitorBusy] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [liveSettings, setLiveSettings] = useState<LoopSettings | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -104,6 +129,23 @@ export function SettingsMenu({
     setDraftTheme(next.theme === 'light' ? 'light' : 'dark');
     if (next.engine) setDraftEngine(next.engine);
     if (next.model) setDraftModel(next.model);
+    if (next.monitor === 'watch' || next.monitor === 'zcomb') setMonitor(next.monitor);
+  };
+
+  const onMonitorSwitch = async (next: 'zcomb' | 'watch') => {
+    if (monitorBusy) return;
+    // Re-selecting ZComb is a no-op; re-selecting Watcher re-opens the terminal.
+    if (next === monitor && next === 'zcomb') return;
+    setMonitorBusy(true);
+    setFlash(null);
+    const result = await switchMonitor(next);
+    setMonitorBusy(false);
+    setFlash({ ok: result.ok, text: result.message });
+    if (result.ok) {
+      setMonitor(next);
+      onRefresh?.();
+      window.setTimeout(() => setFlash(null), 3800);
+    }
   };
 
   const openMenu = async () => {
@@ -165,7 +207,7 @@ export function SettingsMenu({
       theme,
       engine: draftEngine || selectedEngine?.id || '',
       model: draftModel,
-    });
+    }).catch(() => ({ ok: false, message: 'Could not reach the dashboard server' }));
     setSaving(false);
     if (result.ok) {
       applyTheme(theme);
@@ -250,6 +292,8 @@ export function SettingsMenu({
             top: 'calc(100% + 6px)',
             right: 0,
             width: 280,
+            maxHeight: 'calc(100dvh - 88px)',
+            overflowY: 'auto',
             zIndex: 60,
             background: menuBg,
             border: `1px solid ${borderColor}`,
@@ -435,6 +479,48 @@ export function SettingsMenu({
             )}
           </div>
 
+          {/* Monitor — applies immediately; Watcher pops `absoloop watch` in a terminal */}
+          <div>
+            <div style={{ fontSize: 10, fontWeight: 600, color: mutedColor, marginBottom: 6, letterSpacing: 0.3 }}>
+              MONITOR
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                gap: 2,
+                padding: 2,
+                borderRadius: 7,
+                background: darkMode ? '#0d1117' : '#eaeef2',
+                border: `1px solid ${borderColor}`,
+              }}
+            >
+              <button
+                type="button"
+                aria-pressed={monitor === 'zcomb'}
+                disabled={monitorBusy || saving || loading}
+                style={segmentBtn(monitor === 'zcomb', monitorBusy || saving || loading)}
+                onClick={() => void onMonitorSwitch('zcomb')}
+              >
+                ZComb UI
+              </button>
+              <button
+                type="button"
+                aria-pressed={monitor === 'watch'}
+                disabled={monitorBusy || saving || loading}
+                style={segmentBtn(monitor === 'watch', monitorBusy || saving || loading)}
+                onClick={() => void onMonitorSwitch('watch')}
+                title="Open 'absoloop watch' and make it the default for this project"
+              >
+                {monitorBusy ? 'Switching…' : 'Watcher (CLI)'}
+              </button>
+            </div>
+            <div style={{ fontSize: 10, color: mutedColor, marginTop: 6, lineHeight: 1.4 }}>
+              {monitor === 'watch'
+                ? 'This project opens Watcher by default. Select Watcher to open another terminal.'
+                : 'Selecting Watcher opens a terminal now and sets the default for this project.'}
+            </div>
+          </div>
+
           <div style={{ fontSize: 10, color: mutedColor, lineHeight: 1.4 }}>
             {live
               ? 'Engine/model apply on the next loop — the active run keeps its current engine/model.'
@@ -449,6 +535,7 @@ export function SettingsMenu({
 
           {flash && (
             <div
+              role="status"
               style={{
                 fontSize: 11,
                 color: flash.ok
@@ -463,7 +550,7 @@ export function SettingsMenu({
 
           <button
             type="button"
-            disabled={saving || (!engines.length && !loading)}
+            disabled={saving || monitorBusy || loading || !engines.length}
             onClick={() => void onSave()}
             style={{
               padding: '7px 12px',
@@ -471,8 +558,8 @@ export function SettingsMenu({
               fontWeight: 600,
               borderRadius: 6,
               border: 'none',
-              cursor: saving || (!engines.length && !loading) ? 'not-allowed' : 'pointer',
-              opacity: saving || (!engines.length && !loading) ? 0.55 : 1,
+              cursor: saving || monitorBusy || loading || !engines.length ? 'not-allowed' : 'pointer',
+              opacity: saving || monitorBusy || loading || !engines.length ? 0.55 : 1,
               background: darkMode ? '#238636' : '#1a7f37',
               color: '#ffffff',
             }}

@@ -1,8 +1,9 @@
-# ZComb — optional Absoloop Kanban UI
+# ZComb — Absoloop's default Kanban UI
 
-Optional live view for Absoloop’s **Synergetic Loops** — vendored
+Default live view for Absoloop’s **Synergetic Loops** — vendored
 [ZCombinator](https://github.com/BLERBZ/zcomb) monitoring dashboard, wired in
-as a browser Kanban / activity UI.
+as a browser Kanban / activity UI. Bare `absoloop` / `absoloop new` opens it
+automatically on mission launch.
 
 ## What you get
 
@@ -17,16 +18,31 @@ Absoloop owns the bridge (`absoloop_harness/zcomb.py`). The React app under
 ## Start from Absoloop
 
 ```bash
-absoloop --zcomb                     # same briefing/launch as absoloop + Kanban
-absoloop "Make tests pass" --zcomb   # objective + launch with Kanban
+absoloop                             # briefing/launch — Kanban opens by default
+absoloop "Make tests pass"           # objective + launch, Kanban opens
 absoloop zcomb -C ./my-mission       # dashboard only (monitor a running mission)
 absoloop zcomb --port 3141 --no-browser
+absoloop --watch                     # launch with the terminal watcher instead
 ```
 
 Requires **Node.js 18+**. On first run Absoloop installs `monitor/` deps and
 builds the React app, then bridges telemetry into `.absoloop/zcomb/state/`.
+Without Node, launches fall back to the classic terminal watcher.
 
 Dashboard default: [http://localhost:3141](http://localhost:3141)
+
+## Switching to the terminal Watcher
+
+The gear menu (top right) has a **Monitor** setting with two options:
+
+- **ZComb UI** — this browser dashboard (default)
+- **Watcher (CLI)** — opens `absoloop watch` in a new terminal window and
+  becomes the default monitor for this project
+
+The choice persists in `.absoloop/zcomb/ui-settings.json` (`monitor` key) and
+applies to interactive launches in that project. Use `--zcomb` or `--watch`
+to override it for one launch. If the terminal launcher reports an error,
+the previous setting stays in effect.
 
 ## How the bridge works
 
@@ -55,9 +71,9 @@ zcomb/
   examples/
 ```
 
-Prefer `absoloop zcomb` / `absoloop --zcomb` over calling `zcomb.sh` directly
-when you are inside an Absoloop mission — the CLI owns PATH, port, and the
-telemetry bridge.
+Prefer bare `absoloop` (opens the UI by default) or `absoloop zcomb` over
+calling `zcomb.sh` directly when you are inside an Absoloop mission — the CLI
+owns PATH, port, and the telemetry bridge.
 
 ## License
 

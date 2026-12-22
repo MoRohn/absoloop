@@ -38,7 +38,7 @@ ABSOLOOP_LIVE_SMOKE=1 ABSOLOOP_SMOKE_CLAUDE=1 \
 | `templates/absoloop-run` | Loop runner copied into mission projects |
 | `absoloop_harness/` | Multi-provider harness, briefing UX, report viewer, ZComb bridge |
 | `templates/skills/` | Loopers-toolbox skills seeded into projects |
-| `zcomb/` | Optional Kanban UI (vendored; prefer `absoloop zcomb`) |
+| `zcomb/` | Default Kanban UI (vendored; opens on mission launch, also `absoloop zcomb`) |
 | `tests/` | Characterization + harness tests (stdlib unittest / pytest) |
 | `docs/` | User guides + architecture |
 

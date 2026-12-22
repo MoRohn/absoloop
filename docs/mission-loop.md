@@ -181,7 +181,7 @@ Prefer the classic terminal watcher? Launch with `absoloop --watch` (opens
 `absoloop watch` in a new terminal instead of the browser UI), or use the
 gear menu in the ZComb dashboard — its **Monitor** setting switches to the
 Watcher, which opens a terminal running `absoloop watch` and stays the
-default for new missions until switched back. The preference persists in
+default for this project until switched back. The preference persists in
 `.absoloop/zcomb/ui-settings.json`.
 
 Full agent event streams persist as
@@ -189,13 +189,23 @@ Full agent event streams persist as
 `absoloop report` regenerates `.absoloop/report.md` and opens
 `.absoloop/report.html`.
 
-When a mission stops with `BUDGET_EXHAUSTED` and the last agent run left no
-readable structured report (e.g. it was cut off by a limit mid-run), the
-runner allows one final read-only agent pass **beyond the mission budget** —
-bounded by the engine's critic limits — so the final report still describes
-what was actually accomplished. Its cost is added to the mission total, so
-the overrun is visible. Disable with `"report_beyond_budget": false` in
-`.absoloop/runtime.json`.
+### Budget and provider stops
+
+If the budget runs out before the builder returns a readable summary, the
+runner makes one read-only report attempt for that iteration. **This can add
+time and cost beyond the mission budget.** Set `"report_beyond_budget": false`
+in `.absoloop/runtime.json` to disable it.
+
+The reporter uses the critic's time and usage settings. Codex and Grok can
+report estimated costs. The runner counts the pass in total spend and keeps
+the mission at `BUDGET_EXHAUSTED`. Resuming without another builder iteration
+does not repeat the pass, even if it failed.
+
+If Claude returns HTTP 429 during a build or review, the runner saves a
+`BLOCKED` checkpoint with reason `provider_rate_limit`. Run `absoloop resume`
+after the limit resets or choose another available engine with
+`absoloop resume --engine codex`. ZComb uses local extension suggestions
+after either kind of stop to avoid another provider call.
 
 ## On-disk layout (mission)
 

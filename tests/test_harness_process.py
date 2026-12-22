@@ -46,6 +46,16 @@ def _run(adapter, prompt="do the task", timeout=30.0, run_id="t"):
 
 
 class SuccessRuns(unittest.TestCase):
+    def test_completed_process_closes_pipes_and_captures_final_stderr(self):
+        child = SupervisedProcess(
+            [sys.executable, "-c", "import sys; print('output'); print('last', file=sys.stderr)"],
+            cwd=os.getcwd(), env=build_child_env(),
+        ).start()
+        self.assertEqual(list(child.raw_lines()), ["output"])
+        self.assertEqual(child.outcome().stderr.strip(), "last")
+        self.assertTrue(child._proc.stdout.closed)
+        self.assertTrue(child._proc.stderr.closed)
+
     def test_all_three_providers_normalize_success(self):
         for kind in ("grok", "claude", "codex"):
             adapter = _adapter(kind)

@@ -1239,6 +1239,13 @@ def _ensure_proposed_extension(
     ):
         return cached
 
+    # Polling a stopped mission must not spend more budget or retry a
+    # rate-limited provider just to suggest the next extension.
+    if ctx.get("status") == "BUDGET_EXHAUSTED" or ctx.get("stopReason") == "provider_rate_limit":
+        proposal = {**_heuristic_extension_proposal(ctx), "fingerprint": fingerprint}
+        _write_proposed_extension(abs_dir, proposal)
+        return proposal
+
     mode = (os.environ.get("ABSOLOOP_EXTEND_PROPOSE") or "").strip().lower()
     if mode in ("sync", "1", "true", "yes"):
         payload = _generate_proposed_extension(ctx, fingerprint)
@@ -3050,7 +3057,7 @@ def open_watcher_terminal(project: pathlib.Path) -> dict[str, Any]:
     """Open a new terminal window running `absoloop watch -C <project>`.
 
     Best-effort per platform: Terminal.app on macOS, the first common
-    emulator on Linux, `start cmd /k` on Windows.
+    emulator on Linux, a new console on Windows.
     """
     project = project.expanduser().resolve()
     watch_cmd = [_absoloop_bin(), "watch", "-C", str(project)]
@@ -3058,18 +3065,16 @@ def open_watcher_terminal(project: pathlib.Path) -> dict[str, Any]:
         if sys.platform == "darwin":
             shell_cmd = " ".join(shlex.quote(part) for part in watch_cmd)
             osa = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
-            subprocess.Popen(
+            subprocess.run(
                 ["osascript",
                  "-e", f'tell application "Terminal" to do script "{osa}"',
                  "-e", 'tell application "Terminal" to activate'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=True, timeout=20,
             )
         elif os.name == "nt":
-            shell_cmd = subprocess.list2cmdline(watch_cmd)
-            subprocess.Popen(
-                ["cmd", "/c", "start", "Absoloop Watch", "cmd", "/k", shell_cmd],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            subprocess.Popen([sys.executable, *watch_cmd],
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
         else:
             shell_cmd = " ".join(shlex.quote(part) for part in watch_cmd)
             launchers = (
@@ -3092,7 +3097,7 @@ def open_watcher_terminal(project: pathlib.Path) -> dict[str, Any]:
                     "error": ("No terminal emulator found — run "
                               f"'absoloop watch -C {project}' manually"),
                 }
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "error": f"Could not open terminal: {exc}"}
     return {
         "ok": True,
@@ -3102,22 +3107,19 @@ def open_watcher_terminal(project: pathlib.Path) -> dict[str, Any]:
 
 
 def switch_monitor(project: pathlib.Path, monitor: str) -> dict[str, Any]:
-    """Gear-menu monitor switch: persist the preference; when switching to
-    the terminal watcher, also open it right away."""
+    """Only change the project default after the watcher launcher succeeds."""
+    monitor = (monitor or "").strip().lower()
+    if monitor == "watch":
+        opened = open_watcher_terminal(project)
+        if not opened.get("ok"):
+            return {"ok": False, "error": opened.get("error") or "Could not open watcher"}
     saved = save_monitor_preference(project, monitor)
     if not saved.get("ok"):
         return saved
-    if saved["monitor"] == "watch":
-        opened = open_watcher_terminal(project)
-        if not opened.get("ok"):
-            return {**saved, "ok": False,
-                    "error": opened.get("error") or "Could not open watcher"}
-        return {**saved,
-                "message": ("Watcher opened — new missions will use the "
-                            "terminal watcher"),
+    if monitor == "watch":
+        return {**saved, "message": "Watcher opened and set as this project's default",
                 "command": opened.get("command")}
-    return {**saved,
-            "message": "ZComb UI is the mission monitor again"}
+    return {**saved, "message": "ZComb is this project's default monitor"}
 
 
 def save_loop_settings(

@@ -1,7 +1,7 @@
 {
   "name": "zcomb-monitor",
   "version": "1.0.0",
-  "description": "Absoloop optional ZComb Kanban / mission monitoring dashboard",
+  "description": "Default ZComb Kanban dashboard for Absoloop missions",
   "private": true,
   "type": "module",
   "scripts": {

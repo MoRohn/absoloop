@@ -101,6 +101,8 @@ export interface LoopSettings {
   theme?: 'dark' | 'light' | string;
   engine?: string;
   model?: string;
+  /** Mission monitor: ZComb UI (default) or the terminal watcher. */
+  monitor?: 'zcomb' | 'watch' | string;
   activeEngine?: string;
   activeModel?: string;
   pendingNextLoop?: boolean;

@@ -39,7 +39,7 @@ critic; the harness owns race/council selection and worktree isolation.
 
 ## Related
 
-- Optional Kanban UI: [zcomb/README.md](../zcomb/README.md)
+- ZComb Kanban UI (default monitor): [zcomb/README.md](../zcomb/README.md)
 - Contributor guide: [CONTRIBUTING.md](../CONTRIBUTING.md)
 - Security reports: [SECURITY.md](../SECURITY.md)
 - Code of conduct: [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md)

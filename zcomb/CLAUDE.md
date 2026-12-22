@@ -1,8 +1,10 @@
 # ZCombinator (vendored as Absoloop ZComb UI)
 
-Open-source multi-agent monitoring dashboard. Inside Absoloop, prefer
-``absoloop zcomb`` / ``absoloop --zcomb`` — those wire the telemetry bridge
-in ``absoloop_harness/zcomb.py``. See [README.md](README.md).
+Open-source multi-agent monitoring dashboard — Absoloop's default mission
+monitor. Bare ``absoloop`` launches open it automatically; ``absoloop zcomb``
+opens it standalone. Both wire the telemetry bridge in
+``absoloop_harness/zcomb.py``. The gear menu can switch the monitor to the
+terminal watcher (``absoloop watch``). See [README.md](README.md).
 
 ## Project structure
 
