@@ -82,6 +82,53 @@ class BridgeStateTests(unittest.TestCase):
             titles = [t["title"] for t in bridged["tasks"]["tasks"]]
             self.assertTrue(any("Waiting" in t for t in titles))
 
+    def test_idle_mission_entry_uses_settings_without_creating_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp).resolve()
+            runtime = project / ".absoloop/runtime.json"
+            zcomb.sync_state(project)
+            with mock.patch.object(zcomb, "_engine_on_path", return_value=True):
+                saved = zcomb.save_loop_settings(project, engine="claude", model="opus")
+                self.assertTrue(saved["ok"])
+                self.assertFalse(runtime.exists())
+                for legacy in (False, True):
+                    if legacy:
+                        _write(runtime, {"engine": "claude", "model": "opus"})
+                    metrics = zcomb.build_bridge_state(project)["metrics"]
+                    self.assertEqual(metrics["status"], "IDLE")
+                    draft = metrics["newMission"]
+                    self.assertEqual(draft["objective"], "")
+                    self.assertEqual(draft["projectPath"], str(project))
+                    self.assertEqual(draft["model"], "opus")
+                    self.assertEqual(draft["delivery"], "local")
+
+    def test_mission_entry_only_before_first_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            abs_dir = project / ".absoloop"
+            _write(abs_dir / "runtime.json", {
+                "objective": "Ship the widget", "max_iterations": 8,
+                "max_wall_seconds": 1800, "max_cost_usd": 4,
+                "delivery": {"mode": "out"},
+            })
+            draft = zcomb.build_bridge_state(project)["metrics"]["newMission"]
+            self.assertEqual(draft["objective"], "Ship the widget")
+            self.assertEqual(draft["delivery"], "out")
+            self.assertEqual(draft["budgets"], {
+                "maxIterations": 8, "maxCostUsd": 4, "maxWallHours": 0.5})
+            for path, payload in (
+                ("state.json", {"status": "EXECUTING"}),
+                ("state.json", {"status": "COMPLETED"}),
+                ("state.json", {"status": "AWAITING_APPROVAL"}),
+                ("tmp/monitor.json", {"pid": os.getpid(), "heartbeat_ts": time.time()}),
+                ("zcomb/restarting.json", {"ts": time.time(), "action": "extend"}),
+                ("runtime.json", {"continuation": {"previous_loop_id": "loop-1"}}),
+            ):
+                with self.subTest(path=path, payload=payload):
+                    _write(abs_dir / path, payload)
+                    self.assertIsNone(zcomb.build_bridge_state(project)["metrics"]["newMission"])
+                    (abs_dir / path).unlink()
+
     def test_live_executing_maps_pipeline(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = pathlib.Path(tmp)

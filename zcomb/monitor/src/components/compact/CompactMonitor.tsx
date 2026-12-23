@@ -66,6 +66,7 @@ function dockForArrow(current: DockId | null, key: string): DockId | null {
  * resize the actual browser window instead of an in-page panel.
  */
 export function CompactMonitor({
+  missionInput,
   state,
   metrics,
   elapsed,
@@ -85,6 +86,7 @@ export function CompactMonitor({
   onRefresh,
   windowed = false,
 }: {
+  missionInput?: React.ReactNode;
   state: AppState | null;
   metrics?: Metrics | null;
   elapsed: string;
@@ -271,12 +273,12 @@ export function CompactMonitor({
           />
         </div>
 
-        <RunContextStrip
+        {missionInput ?? <RunContextStrip
           theme={theme}
           projectName={connectionError ? `${projectName || 'ZComb'} · connection error` : projectName}
           objective={objective}
           loopId={loopId}
-        />
+        />}
 
         {/* Main content */}
         <div style={{

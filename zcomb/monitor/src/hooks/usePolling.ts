@@ -112,6 +112,7 @@ export interface LoopSettings {
 }
 
 export interface Metrics {
+  newMission?: import('../components/LaunchModal').LaunchRequest | null;
   completionPct: number;
   errorRate: number;
   tasksPerHour: number;
@@ -291,6 +292,7 @@ function waitingOverlay(prev: AppState, note?: string): AppState {
       tasksPerHour: 0,
       phases: [],
     }),
+    newMission: null,
     awaitingRun: true,
     live: false,
     awaitingApproval: false,
