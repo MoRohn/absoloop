@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pathlib
+import tempfile
 import unittest
 from unittest import mock
 
@@ -42,6 +43,21 @@ def _zcomb_mod(outcome: dict, begin_ok: bool = True) -> mock.Mock:
 
 
 class WebBriefingCliTests(unittest.TestCase):
+    def test_launch_after_legacy_settings_creates_complete_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            (project / ".absoloop").mkdir()
+            (project / ".absoloop/runtime.json").write_text(
+                '{"engine":"claude","model":"best","max_iterations":7}', encoding="utf-8")
+            config, goal = cli.scaffold_mission(
+                project, "Fix the CSV export", "local", model="opus", yes=True)
+            self.assertEqual(cli.validate_goal_config(config), [])
+            self.assertEqual(config["max_iterations"], 7)
+            self.assertEqual(config["model"], "opus")
+            self.assertTrue(config["mission_id"])
+            self.assertIn("builder", config["claude"])
+            self.assertIn("Fix the CSV export", goal.read_text(encoding="utf-8"))
+
     def test_submission_maps_to_confirmed_briefing(self):
         zc = _zcomb_mod({
             "status": "submitted",

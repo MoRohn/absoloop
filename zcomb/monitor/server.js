@@ -1,7 +1,7 @@
 import express from 'express';
 import { spawn } from 'child_process';
 import {
-  readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync,
+  readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync,
 } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -16,7 +16,7 @@ const PORT = Number(process.env.ZCOMB_PORT || process.env.PORT || 3141);
  * version, so UI builds never talk to a server missing newer endpoints.
  * Bump whenever the REST surface changes (e.g. new endpoints like /api/monitor).
  */
-const API_VERSION = 2;
+const API_VERSION = 3;
 
 /** Mutable binding — retargetable when a new Absoloop run/project activates. */
 let STATE_DIR = resolve(
@@ -461,10 +461,15 @@ function syncDashboardBridge() {
 
 // API: Get all state in one call
 app.get('/api/state', (_req, res) => {
+  const metrics = readStateFile('metrics.json');
+  if (metrics?.newMission && existsSync(join(PROJECT_ROOT, '.absoloop', 'state.json'))) {
+    // The runner may have checkpointed before the next bridge refresh.
+    metrics.newMission = null;
+  }
   res.json({
     agents: readStateFile('agents.json') || { agents: [] },
     tasks: readStateFile('tasks.json') || { tasks: [] },
-    metrics: readStateFile('metrics.json') || { completionPct: 0, errorRate: 0, tasksPerHour: 0, phases: [] },
+    metrics: metrics || { completionPct: 0, errorRate: 0, tasksPerHour: 0, phases: [] },
     activity: readActivityLog().slice(-200),  // Last 200 entries
     riskAnalysis: readStateFile('risk-analysis.json') || null,
     runResults: readStateFile('run-results.json') || { available: false },
@@ -691,6 +696,82 @@ app.get('/api/launch', (_req, res) => {
   res.json(readLaunchState());
 });
 
+// A dashboard opened without a waiting CLI owns the launch itself. The
+// browser may confirm the bridged directory, never choose a different cwd.
+const starting = new Set();
+
+function startMission(req, res, submission) {
+  const project = resolveProjectRoot();
+  const absDir = join(project, '.absoloop');
+  const statePath = join(absDir, 'state.json');
+  const metricsPath = join(STATE_DIR, 'metrics.json');
+  const metrics = readStateFile('metrics.json');
+  const draft = metrics?.newMission;
+  const { objective, engine, model, delivery, projectName } = submission;
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+      || !['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)
+      || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) {
+    return res.status(403).json({ ok: false, error: 'Launch from the local Kanban dashboard.' });
+  }
+  if (!draft || draft.projectPath !== project || req.body.projectPath !== project
+      || projectName !== '.' || !metrics.awaitingRun || metrics.live || metrics.awaitingApproval
+      || starting.has(project) || existsSync(statePath)
+      || existsSync(join(absDir, 'tmp', 'monitor.json'))
+      || existsSync(join(absDir, 'zcomb', 'restarting.json'))) {
+    return res.status(409).json({ ok: false, error: 'The project or run changed. Refresh the board before launching.' });
+  }
+  if (!draft.engines.some(e => e.id === engine && e.available)
+      || !draft.deliveries.some(d => d.id === delivery)
+      || objective.includes('\0') || model.includes('\0') || model.startsWith('-')) {
+    return res.status(400).json({ ok: false, error: 'Check the objective, installed engine, model and delivery.' });
+  }
+
+  // Use the normal scaffold + runner with non-interactive stdio. Keep user
+  // input in separate option values, including objectives beginning with "-".
+  const args = [resolveAbsoloopBin(), '.', '--yes', `--objective=${objective}`,
+    `--engine=${engine}`, `--model=${model}`, `--deliver=${delivery}`];
+  let child;
+  try {
+    child = spawn(process.env.ZCOMB_PYTHON || process.env.PYTHON || 'python3', args, {
+      cwd: project, detached: true, stdio: ['ignore', 'ignore', 'pipe'],
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+  starting.add(project);
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1000); });
+
+  // A successful spawn alone does not mean the runner accepted the mission.
+  // Wait for its first checkpoint and surface any earlier CLI errors.
+  const check = () => {
+    if (res.headersSent || !existsSync(statePath)) return;
+    clearInterval(timer);
+    if (project === PROJECT_ROOT) syncDashboardBridge();
+    res.json({ ok: true, status: 'launched' });
+  };
+  const timer = setInterval(check, 150);
+  // A cancelled terminal briefing can leave a server without a bridge loop.
+  const refresh = setInterval(() => {
+    const updated = statSync(metricsPath, { throwIfNoEntry: false })?.mtimeMs || 0;
+    if (project === PROJECT_ROOT && Date.now() - updated > 4000) syncDashboardBridge();
+  }, 3000);
+  child.once('error', err => { stderr = err.message; });
+  child.once('close', code => {
+    clearInterval(timer);
+    clearInterval(refresh);
+    starting.delete(project);
+    if (res.headersSent) {
+      if (project === PROJECT_ROOT) syncDashboardBridge();
+      return;
+    }
+    check();
+    if (!res.headersSent) {
+      res.status(500).json({ ok: false, error: stderr.trim() || `AbsoLoop exited before starting (exit ${code}).` });
+    }
+  });
+}
+
 app.post('/api/launch', (req, res) => {
   const action = String(req.body?.action || '').toLowerCase();
   const current = readLaunchState();
@@ -707,14 +788,17 @@ app.post('/api/launch', (req, res) => {
     return;
   }
 
-  if (action !== 'submit') {
+  if (action !== 'submit' && action !== 'start') {
     res.status(400).json({
       ok: false,
-      error: `Unknown launch action '${action}'. Allowed: submit, cancel`,
+      error: `Unknown launch action '${action}'. Allowed: submit, cancel, start`,
     });
     return;
   }
-  if (current.status !== 'pending') {
+  if (action === 'start' && ['pending', 'submitted'].includes(current.status)) {
+    return res.status(409).json({ ok: false, error: 'A CLI launch is already in progress.' });
+  }
+  if (action === 'submit' && current.status !== 'pending') {
     res.status(409).json({
       ok: false,
       error: `No pending launch request (status: ${current.status})`,
@@ -745,6 +829,7 @@ app.post('/api/launch', (req, res) => {
     model: typeof body.model === 'string' ? body.model.trim() : '',
     delivery: typeof body.delivery === 'string' ? body.delivery.trim() : '',
   };
+  if (action === 'start') return startMission(req, res, submission);
   writeStateFile('launch.json', {
     ...current,
     status: 'submitted',

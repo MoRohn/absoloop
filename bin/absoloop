@@ -2508,6 +2508,12 @@ def scaffold_mission(target: pathlib.Path, objective: str,
     if not critic_path.exists():
         critic_path.write_text(CRITIC_PROMPT, encoding="utf-8")
 
+    if existing_config and not existing_config.get("mission_id"):
+        # Older dashboards could create a runtime containing only gear settings.
+        # Fill the missing mission contract without losing configured limits.
+        defaults = runtime_config(objective, new_loop_id(), delivery_mode, model=model)
+        existing_config = {**defaults, **existing_config}
+
     if existing_config:
         previous_objective = str(existing_config.get("objective", "")).strip()
         existing_config["objective"] = objective
@@ -2565,26 +2571,7 @@ def web_briefing(brief, ux, zcomb_mod):
     from absoloop_harness.models import resolve_model
 
     target = pathlib.Path(brief.target)
-    request = {
-        "objective": brief.objective,
-        "projectName": brief.target_name or ".",
-        "projectFolder": target.name or str(target),
-        "projectPath": str(target),
-        "adopting": brief.adopting,
-        "delivery": brief.delivery,
-        "engine": brief.engine,
-        "model": resolve_model(brief.engine, brief.model),
-        "engines": zcomb_mod.settings_catalog()["engines"],
-        "deliveries": [
-            {"id": mode, "label": mode, "blurb": ux.DELIVERY_BLURBS.get(mode, "")}
-            for mode in ("local", "git", "out")
-        ],
-        "budgets": {
-            "maxIterations": brief.max_iterations,
-            "maxCostUsd": brief.max_cost_usd,
-            "maxWallHours": brief.max_wall_hours,
-        },
-    }
+    request = ux.launch_request(brief, zcomb_mod.settings_catalog()["engines"])
     try:
         state_dir = zcomb_mod.begin_web_briefing(target, request)
     except Exception as exc:

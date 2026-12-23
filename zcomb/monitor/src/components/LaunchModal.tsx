@@ -109,7 +109,8 @@ function classifyMission(objective: string): string[] {
 
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 
-export function LaunchModal({ launch, darkMode }: {
+export function LaunchModal({ launch, darkMode, dashboard }: {
+  dashboard?: { back: () => void; onStarted: () => void };
   launch: LaunchState;
   darkMode: boolean;
 }) {
@@ -117,7 +118,7 @@ export function LaunchModal({ launch, darkMode }: {
   const engines = request.engines || [];
   const deliveries = request.deliveries || [];
 
-  const [step, setStep] = useState<1 | 2>(1);
+  const [step, setStep] = useState<1 | 2>(dashboard ? 2 : 1);
   const [objective, setObjective] = useState(request.objective || '');
   const [projectName, setProjectName] = useState(request.projectName || '.');
   const [engine, setEngine] = useState(() => {
@@ -159,7 +160,14 @@ export function LaunchModal({ launch, darkMode }: {
     }
   }, [step]);
 
+  const back = () => {
+    if (busy) return;
+    if (dashboard) dashboard.back();
+    else setStep(1);
+  };
+
   const cancel = async () => {
+    if (dashboard) return back();
     if (busy) return;
     setBusy(true);
     try {
@@ -202,7 +210,8 @@ export function LaunchModal({ launch, darkMode }: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'submit',
+          action: dashboard ? 'start' : 'submit',
+          projectPath: request.projectPath,
           submission: {
             objective: objective.trim(),
             projectName: projectName.trim() || '.',
@@ -215,6 +224,8 @@ export function LaunchModal({ launch, darkMode }: {
       const data = await res.json();
       if (!res.ok || !data.ok) {
         setError(data.error || `Submit failed (HTTP ${res.status})`);
+      } else if (dashboard) {
+        dashboard.onStarted();
       }
     } catch (err: any) {
       setError(err?.message || 'Could not reach the Absoloop CLI');
@@ -227,9 +238,9 @@ export function LaunchModal({ launch, darkMode }: {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && step === 2 && !submitted) {
         e.preventDefault();
-        setStep(1);
+        back();
       }
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat && !e.isComposing) {
         e.preventDefault();
         if (submitted) return;
         if (step === 1) goNext();
@@ -319,7 +330,8 @@ export function LaunchModal({ launch, darkMode }: {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        zIndex: 1000,
+        zIndex: 11000,
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
         padding: 20,
       }}
     >
@@ -377,7 +389,8 @@ export function LaunchModal({ launch, darkMode }: {
               <button
                 type="button"
                 onClick={() => void cancel()}
-                title="Cancel — the CLI exits without launching"
+                title={dashboard ? 'Return to mission' : 'Cancel — the CLI exits without launching'}
+                disabled={busy}
                 aria-label="Cancel launch"
                 style={{
                   background: 'none',
@@ -421,7 +434,7 @@ export function LaunchModal({ launch, darkMode }: {
           /* ── Step 1 · Mission ──────────────────────────────────────── */
           <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 18 }}>
             <div>
-              <label style={labelStyle} htmlFor="launch-objective">Objective</label>
+              <label style={labelStyle} htmlFor="launch-objective">Mission objective</label>
               <textarea
                 id="launch-objective"
                 ref={objectiveRef}
@@ -506,6 +519,11 @@ export function LaunchModal({ launch, darkMode }: {
         ) : (
           /* ── Step 2 · Launch ───────────────────────────────────────── */
           <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {dashboard && (
+              <div style={{ fontSize: 12, color: muted, overflowWrap: 'anywhere' }}>
+                Project · {request.projectPath}
+              </div>
+            )}
             {/* Mission recap */}
             <div style={{
               background: insetBg,
@@ -520,10 +538,10 @@ export function LaunchModal({ launch, darkMode }: {
               <span style={{
                 fontSize: 13,
                 lineHeight: 1.45,
-                overflow: 'hidden',
-                display: '-webkit-box',
-                WebkitBoxOrient: 'vertical',
-                WebkitLineClamp: 2,
+                maxHeight: 100,
+                overflowY: 'auto',
+                overflowWrap: 'anywhere',
+                whiteSpace: 'pre-wrap',
               }}>
                 {objective.trim()}
               </span>
@@ -615,6 +633,9 @@ export function LaunchModal({ launch, darkMode }: {
                   }}
                   style={{ ...fieldStyle, cursor: 'pointer' }}
                 >
+                  {selectedModel && !models.some(m => m.id === selectedModel) && (
+                    <option value={selectedModel}>{selectedModel}</option>
+                  )}
                   {models.map((m, i) => (
                     <option key={m.id} value={m.id}>
                       {m.id}{m.label && m.label !== m.id ? ` — ${m.label}` : ''}{i === 0 ? ' (default)' : ''}
@@ -683,16 +704,17 @@ export function LaunchModal({ launch, darkMode }: {
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
+            flexWrap: 'wrap',
             padding: '14px 24px 18px',
             borderTop: `1px solid ${hairline}`,
           }}>
-            <span style={{ fontSize: 11, color: error ? '#f85149' : muted, minWidth: 0 }}>
-              {error || '⌘/Ctrl+Enter to continue'}
+            <span role="status" style={{ overflowWrap: 'anywhere', fontSize: 11, color: error ? '#f85149' : muted, minWidth: 0 }}>
+              {error || (step === 2 ? '⌘/Ctrl+Enter to launch' : '⌘/Ctrl+Enter to continue')}
             </span>
             <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
               {step === 2 ? (
                 <>
-                  <button type="button" style={ghostBtn} onClick={() => setStep(1)}>
+                  <button type="button" autoFocus={Boolean(dashboard)} disabled={busy} style={ghostBtn} onClick={back}>
                     Back
                   </button>
                   <button

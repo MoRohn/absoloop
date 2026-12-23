@@ -8,6 +8,7 @@ import { MissionControls, triggerAction } from './components/MissionControls';
 import { ObjectiveDropdown } from './components/ObjectiveDropdown';
 import { RunResultsPanel } from './components/RunResultsPanel';
 import { SettingsMenu } from './components/SettingsMenu';
+import { MissionInput } from './components/MissionInput';
 import { LaunchModal, useLaunch } from './components/LaunchModal';
 import { matchesActivityFilter } from './components/ActivityFeed';
 import { ViewModeToggle, type ViewMode } from './components/compact/ViewModeToggle';
@@ -448,6 +449,16 @@ export default function App() {
   };
 
   const compactActive = viewMode === 'compact';
+  const draft = metrics?.newMission;
+  const missionInput = draft && awaitingRun && !live && !atHumanGate && !extendMode
+    && launch.status !== 'pending' && launch.status !== 'submitted' ? (
+      <MissionInput
+        key={draft.projectPath}
+        request={draft}
+        darkMode={darkMode}
+        onStarted={markRunRestarting}
+      />
+    ) : null;
 
   return (
     <>
@@ -631,7 +642,7 @@ export default function App() {
       </header>
 
       {/* Objective / new-run banner — editable + highlighted during Extend */}
-      {showObjectiveRow && (
+      {!compactActive && missionInput ? missionInput : showObjectiveRow && (
         <div
           className={extendMode ? 'extend-objective-banner' : undefined}
           style={{
@@ -897,6 +908,11 @@ export default function App() {
                   Waiting for new run
                 </span>
               )}
+              {!awaitingRun && displayedObjective && (
+                <strong style={{ fontSize: 12, color: darkMode ? '#58a6ff' : '#0969da' }}>
+                  Mission objective
+                </strong>
+              )}
               {projectName && (
                 <span style={{
                   fontSize: 12,
@@ -1145,6 +1161,7 @@ export default function App() {
 
     {compactActive && (
       <CompactMonitor
+        missionInput={missionInput}
         state={state}
         metrics={metrics}
         elapsed={elapsed}

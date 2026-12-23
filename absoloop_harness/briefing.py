@@ -11,6 +11,7 @@ Consumed by ``bin/absoloop`` after scaffolding arguments are resolved;
 from __future__ import annotations
 
 import os
+import pathlib
 import re
 import shutil
 import sys
@@ -107,6 +108,33 @@ class Briefing:
     max_cost_usd: float = 50.0
     max_wall_hours: float = 3.0
     engines_available: Tuple[str, ...] = ()
+
+
+def launch_request(brief: Briefing, engines: list[dict]) -> dict:
+    """Shared browser review for CLI briefings and idle Kanban boards."""
+    from .models import resolve_model
+
+    target = pathlib.Path(brief.target)
+    return {
+        "objective": brief.objective,
+        "projectName": brief.target_name or ".",
+        "projectFolder": target.name or str(target),
+        "projectPath": str(target),
+        "adopting": brief.adopting,
+        "delivery": brief.delivery,
+        "engine": brief.engine,
+        "model": resolve_model(brief.engine, brief.model),
+        "engines": engines,
+        "deliveries": [
+            {"id": mode, "label": mode, "blurb": DELIVERY_BLURBS.get(mode, "")}
+            for mode in ("local", "git", "out")
+        ],
+        "budgets": {
+            "maxIterations": brief.max_iterations,
+            "maxCostUsd": brief.max_cost_usd,
+            "maxWallHours": brief.max_wall_hours,
+        },
+    }
 
 
 def slug_from_objective(objective: str, fallback: str = "mission") -> str:

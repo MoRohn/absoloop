@@ -40,7 +40,7 @@ DEFAULT_PORT = 3141
 # report an older (or no) version on /api/health are replaced instead of
 # retargeted, so the UI never hits 404s on newer endpoints. Keep in sync
 # with API_VERSION in zcomb/monitor/server.js.
-DASHBOARD_API_VERSION = 2
+DASHBOARD_API_VERSION = 3
 HEARTBEAT_STALE_SECONDS = 90
 # A spawned teammate is shown "active" while the mission is live and its
 # spawn event is younger than this; afterwards it flips to "done".
@@ -2712,12 +2712,18 @@ def build_bridge_state(project: pathlib.Path) -> dict:
         if f"run-{t['id'].removeprefix('report-')}" not in past_ids
     ]
 
-    if not (abs_dir / "runtime.json").is_file():
+    can_start = (not live and not restart_marker and not runtime.get("continuation")
+                 and not (abs_dir / "state.json").exists()
+                 and not (tmp / "monitor.json").exists())
+    if not (abs_dir / "runtime.json").is_file() or (
+            can_start and not runtime.get("objective") and not loop_id):
         # Empty project — idle placeholder so the UI isn't blank
         tasks = [
-            _task("task-waiting", "Waiting for an Absoloop mission in this project",
+            *past_run_tasks,
+            *report_tasks,
+            _task("task-waiting", "Waiting for a mission",
                   "inbox", None, "low", 0, now, now,
-                  description="Run `absoloop` in this project to start a mission."),
+                  description="Enter an objective above, then review the launch settings."),
         ]
         agents = [
             {**agents[0], "status": "idle", "currentTask": None,
@@ -2871,6 +2877,25 @@ def build_bridge_state(project: pathlib.Path) -> dict:
         live_events=live_events,
     )
 
+    settings = _bridge_settings(
+        project, runtime=runtime, monitor=monitor,
+        active_engine=engine if engine != "builder" else "",
+    )
+    new_mission = None
+    if can_start and awaiting:
+        from .briefing import Briefing, launch_request
+        brief = Briefing(
+            target=str(project.resolve()), target_name=".", adopting=True,
+            objective=str(runtime.get("objective") or ""),
+            delivery=(runtime.get("delivery") or {}).get("mode", "local"),
+            engine=settings["engine"], model=settings["model"], kinds=[],
+            max_iterations=runtime.get("max_iterations", Briefing.max_iterations),
+            max_cost_usd=runtime.get("max_cost_usd", Briefing.max_cost_usd),
+            max_wall_hours=float(runtime.get(
+                "max_wall_seconds", Briefing.max_wall_hours * 3600)) / 3600,
+        )
+        new_mission = launch_request(brief, settings["engines"])
+
     return {
         "agents": {"agents": agents},
         "tasks": {"tasks": tasks},
@@ -2906,10 +2931,8 @@ def build_bridge_state(project: pathlib.Path) -> dict:
                 or None
             ),
             # Gear-menu prefs: next-loop engine/model + available engines.
-            "settings": _bridge_settings(
-                project, runtime=runtime, monitor=monitor,
-                active_engine=engine if engine != "builder" else "",
-            ),
+            "settings": settings,
+            "newMission": new_mission,
         },
         "activity": activity,
         "riskAnalysis": {
@@ -3179,11 +3202,13 @@ def save_loop_settings(
 
     runtime["engine"] = next_engine
     runtime["model"] = next_model
-    try:
-        runtime_path.write_text(
-            json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
-        return {"ok": False, "error": f"Could not update runtime.json: {exc}"}
+    # Before scaffolding, ui-settings.json alone owns these preferences.
+    if runtime_path.is_file():
+        try:
+            runtime_path.write_text(
+                json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            return {"ok": False, "error": f"Could not update runtime.json: {exc}"}
 
     payload = {
         "theme": next_theme,
@@ -3509,6 +3534,7 @@ def start_server(state_dir: pathlib.Path, port: int,
                  project: Optional[pathlib.Path] = None) -> subprocess.Popen:
     mon = monitor_dir()
     env = os.environ.copy()
+    env["ZCOMB_PYTHON"] = sys.executable
     env["ZCOMB_PORT"] = str(port)
     env["ZCOMB_STATE_DIR"] = str(state_dir.resolve())
     env["PORT"] = str(port)

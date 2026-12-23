@@ -223,6 +223,8 @@ absoloop --watch                       # prefer the classic terminal watcher ins
 On launch, opens [http://localhost:3141](http://localhost:3141) and bridges
 `.absoloop/tmp/monitor.json` + `live.jsonl` into `.absoloop/zcomb/state/`.
 Use `absoloop zcomb` anytime to open the dashboard without starting a mission.
+On an idle board, enter the **Mission objective** above the task board, choose
+**Review mission**, then confirm **Launch mission** to run in the displayed project.
 
 **Switching monitors:** the gear menu in the UI has a **Monitor** setting —
 picking *Watcher (CLI)* opens `absoloop watch` in a new terminal and makes the

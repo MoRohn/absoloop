@@ -7,6 +7,7 @@ automatically on mission launch.
 
 ## What you get
 
+- A **Mission objective** field above the board before the first run
 - Agent cards for the builder, critic, and spawned teammates
 - Kanban columns driven by Absoloop mission phase
 - Live activity feed bridged from `.absoloop/tmp/live.jsonl`
@@ -30,6 +31,12 @@ builds the React app, then bridges telemetry into `.absoloop/zcomb/state/`.
 Without Node, launches fall back to the classic terminal watcher.
 
 Dashboard default: [http://localhost:3141](http://localhost:3141)
+
+Opening the dashboard alone starts no work. On a local board with no current run,
+type a **Mission objective** and choose **Review mission**. Check the project
+path, engine, model, delivery and limits, then choose **Launch mission**.
+**Back** returns to your draft. Active runs show the objective read-only.
+Use **Extend** for a follow-on objective after a run ends.
 
 ## Switching to the terminal Watcher
 
