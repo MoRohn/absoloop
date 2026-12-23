@@ -16,7 +16,7 @@ const PORT = Number(process.env.ZCOMB_PORT || process.env.PORT || 3141);
  * version, so UI builds never talk to a server missing newer endpoints.
  * Bump whenever the REST surface changes (e.g. new endpoints like /api/monitor).
  */
-const API_VERSION = 5;
+const API_VERSION = 6;
 
 /** Mutable binding — retargetable when a new Absoloop run/project activates. */
 let STATE_DIR = resolve(
@@ -766,6 +766,7 @@ function startMission(req, res, submission) {
   // input in separate option values, including objectives beginning with "-".
   const args = [resolveAbsoloopBin(), '.', '--yes', `--objective=${objective}`,
     `--engine=${engine}`, `--model=${model}`, `--deliver=${delivery}`];
+  if (submission.useProject) args.push('--use-project');
   if (draft.previousLoopId) args.push(`--new-after=${draft.previousLoopId}`);
   let child;
   try {
@@ -857,6 +858,9 @@ app.post('/api/launch', (req, res) => {
   }
 
   const body = req.body?.submission || {};
+  if (body.useProject === true && !localDashboard(req)) {
+    return res.status(403).json({ ok: false, error: 'Project access requires the local dashboard.' });
+  }
   const objective = typeof body.objective === 'string' ? body.objective.trim() : '';
   if (!objective) {
     res.status(400).json({ ok: false, error: 'Objective is required' });
@@ -878,6 +882,7 @@ app.post('/api/launch', (req, res) => {
     engine: typeof body.engine === 'string' ? body.engine.trim() : '',
     model: typeof body.model === 'string' ? body.model.trim() : '',
     delivery: typeof body.delivery === 'string' ? body.delivery.trim() : '',
+    useProject: body.useProject === true,
   };
   if (action === 'start') return startMission(req, res, submission);
   writeStateFile('launch.json', {

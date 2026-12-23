@@ -2,6 +2,11 @@
 # absoloop-init — minimal bootstrap for the Section 22 reference runner.
 set -euo pipefail
 
+if [[ -f .absoloop/state.json || -f .absoloop/tmp/monitor.json ]]; then
+  echo "A mission already exists. Use absoloop resume, extend or restart." >&2
+  exit 1
+fi
+
 OBJECTIVE="${1:-}"
 DELIVERY="${2:-}"
 [ -n "$OBJECTIVE" ] || read -r -p "Mission objective (one sentence): " OBJECTIVE
@@ -43,13 +48,23 @@ Do not edit files.
 EOF
 
 python3 - "$OBJECTIVE" "$DELIVERY" <<'EOF'
-import json, os, secrets, sys, time
+import json, os, pathlib, secrets, shutil, subprocess, sys, time
 
 objective, delivery_mode = sys.argv[1], sys.argv[2]
 loop_id = f"loop-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
 out_dir = os.path.join(os.path.expanduser("~"), "absoloop", "out", loop_id)
+workspace = pathlib.Path.home() / "AbsoLoop-Missions" / loop_id
+workspace.mkdir(mode=0o700, parents=True)
+(workspace / ".absoloop").mkdir()
+if shutil.which("git"):
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True,
+                   env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    with (workspace / ".git/info/exclude").open("a", encoding="utf-8") as stream:
+        stream.write("\n/.absoloop/\n")
+print(f"Mission files: {workspace}")
 runtime = {
-    "mission_id": "ABS-MINIMAL-001",
+    "workspace": str(workspace.resolve()),
+    "mission_id": "ABS-" + loop_id,
     "loop_id": loop_id,
     "objective": objective,
     "definition_of_done": [
@@ -100,6 +115,7 @@ nothing — the critic inspects the working tree itself.
 
 ## Constraints
 
+- Work only in this mission's current folder. Do not search other missions or the launcher repository.
 - Never weaken, skip, or delete tests or acceptance criteria.
 - Make the smallest authorized change per iteration.
 - Do not push, publish, deploy, or perform destructive/external actions.

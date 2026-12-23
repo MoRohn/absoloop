@@ -75,13 +75,20 @@ without reading credential file contents.
 ## 4. Start a mission
 
 ```bash
-absoloop "Make all tests pass"
+absoloop "Write a launch plan"
+absoloop --use-project "Make all tests pass"
 ```
 
 The **Launch window** opens in your browser — a two-step Mission Briefing:
 
 1. **Mission** — objective + project (`.` = this directory).
-2. **Launch** — engine · model · delivery, then **Launch mission**.
+2. **Launch** — workspace · engine · model · delivery, then **Launch mission**.
+
+By default, each new mission starts in a fresh `~/AbsoLoop-Missions/<loop_id>/`
+folder. The project stores the dashboard, runner and mission records. Select
+**Use existing project files** only when you want the agents to work in that
+project directly. Resume and Extend keep the selected workspace. This controls
+the agents' starting directory and mission context. It is not an OS sandbox.
 
 The CLI waits while you review; cancel in the browser (or `Ctrl-C` in the
 terminal) to scrub. Prefer the terminal? `absoloop --cli` shows the classic
@@ -93,6 +100,7 @@ briefing card instead:
 | `o` | Edit objective |
 | `e` | Cycle engine |
 | `m` | Cycle / set model |
+| `w` | Toggle fresh workspace or existing project files |
 | `d` | Cycle delivery (`local` / `git` / `out`) |
 | `n` | Rename project |
 | `g` | Preview `/goal` contract |

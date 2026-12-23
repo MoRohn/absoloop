@@ -81,8 +81,8 @@ examples:
   absoloop setup                        # first-run wizard (PATH · providers · defaults)
   absoloop                              # briefing: one prompt → review → launch + ZComb UI
   absoloop new                          # same as bare absoloop (alias)
-  absoloop "Make all tests pass"        # objective first; review card; Enter
-  absoloop . -o "Fix the parser crash"  # adopt cwd, review, go
+  absoloop "Draft a business plan"      # fresh mission workspace
+  absoloop . --use-project -o "Fix the parser crash"  # adopt cwd, review, go
   absoloop my-mission -o "…" -d local --start -y
                                           # one shot: skip review, launch now
   absoloop load                         # pick a previous run · extend it with a new objective
@@ -94,7 +94,7 @@ examples:
   absoloop schedule add|list|tick|daemon   # cron / interval mission triggers
 
 Mission Briefing keys: Enter launch · o objective · e engine · d delivery
-                       n rename · g preview /goal · q abort
+                       w workspace · n rename · g preview /goal · q abort
 
 ZComb Kanban UI (default monitor · needs Node.js 18+):
   absoloop                              # briefing/launch opens the Kanban UI
@@ -224,6 +224,13 @@ def sync_runner(target: pathlib.Path) -> None:
                   "ABSOLOOP version")
     except OSError as exc:
         print(f"warning: could not update scripts/absoloop-run: {exc}", file=sys.stderr)
+
+
+def require_current_runner(target: pathlib.Path) -> None:
+    """A legacy script would ignore runtime.workspace and expose the project."""
+    sync_runner(target)
+    if (target / "scripts/absoloop-run").read_bytes() != (TEMPLATES / "absoloop-run").read_bytes():
+        raise ValueError("Cannot launch with an outdated mission runner.")
 
 
 def sync_result_schema(target: pathlib.Path) -> None:
@@ -463,8 +470,15 @@ def build_thinking_ladder(kinds: list[str]) -> list[dict]:
 
 def classify_mission(objective: str) -> list[str]:
     lower = objective.lower()
+    # Avoid treating "specialized" as a test spec or every request to
+    # create something as a software feature.
     kinds = [name for name, profile in MISSION_PROFILES.items()
-             if any(keyword in lower for keyword in profile["keywords"])]
+             if any((re.search(r"\bspecs?\b", lower) if keyword == "spec" else keyword in lower)
+                    for keyword in profile["keywords"])]
+    if "feature" in kinds and not re.search(
+            r"\b(add|implement|support|features?|apps?|code|scripts?|api|software|"
+            r"websites?|tools?|cli|ui|components?|functions?|services?|games?)\b", lower):
+        kinds.remove("feature")
     return kinds or ["general"]
 
 
@@ -504,6 +518,17 @@ def generate_goal_markdown(config: dict) -> str:
         f"type: {', '.join(kinds)}",
         "",
     ]
+    if config.get("workspace"):
+        lines += [
+            "## Mission workspace",
+            "",
+            "Work only inside this mission's current directory. Use only the supplied "
+            "objective, files created here and inputs explicitly requested for this mission. "
+            "Do not search parent or sibling folders, prior missions, or the launcher "
+            "repository for examples, templates, requirements or evidence. Apply this "
+            "same scope to every teammate. If an essential input is missing, report it.",
+            "",
+        ]
     continuation = config.get("continuation")
     if isinstance(continuation, dict) and continuation.get("previous_loop_id"):
         lines += [
@@ -613,7 +638,7 @@ def generate_goal_markdown(config: dict) -> str:
     ]
     if delivery.get("mode") == "git":
         lines.append(f"- branch: `{delivery.get('branch')}`")
-    if delivery.get("mode") == "out":
+    if delivery.get("mode") == "out" and not config.get("workspace"):
         lines.append(f"- out dir: `{delivery.get('out_dir')}`")
     return "\n".join(lines) + "\n"
 
@@ -1420,6 +1445,8 @@ def status_command(argv: list[str]) -> int:
     print(f"mission:    {state.get('mission_id')}  ({target})")
     if runtime.get("loop_id"):
         print(f"loop:       {runtime['loop_id']}")
+    if runtime.get("workspace"):
+        print(f"files:      {runtime['workspace']}")
     if runtime.get("objective"):
         print(f"objective:  {runtime['objective']}")
     delivery = runtime.get("delivery") or {}
@@ -1507,7 +1534,7 @@ def extend_mission(target: pathlib.Path, state: dict, engine: str,
     # the next Report regenerates Evidence and peers for the new loop only.
     archive = abs_dir / "runs" / prev_loop_id
     archive.mkdir(parents=True, exist_ok=True)
-    for name in ("state.json", "report.md", "report.html", "goal.md"):
+    for name in ("state.json", "report.md", "report.html", "goal.md", "runtime.json"):
         source = abs_dir / name
         if source.is_file():
             shutil.copy2(source, archive / name)
@@ -1683,12 +1710,31 @@ def prepare_previous_run(target: pathlib.Path, run: dict) -> dict | None:
         print(f"error: unreadable {archive / 'state.json'}: {exc}", file=sys.stderr)
         return None
 
+    archived_runtime = archive / "runtime.json"
+    try:
+        loaded = (json.loads(archived_runtime.read_text(encoding="utf-8"))
+                  if archived_runtime.is_file() else dict(runtime))
+        if not archived_runtime.is_file():
+            loaded.pop("workspace", None)  # Legacy archives used the project.
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: unreadable {archived_runtime}: {exc}", file=sys.stderr)
+        return None
+
     current_id = str(runtime.get("loop_id", "")).strip()
+    switch_workspace = current_id and loaded.get("workspace") != runtime.get("workspace")
+    evidence = ("tmp", "checkpoints", "ledger.jsonl")
+    if switch_workspace:
+        keep = abs_dir / "runs" / current_id
+        if (not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", current_id)
+                or keep.is_symlink() or keep.parent.is_symlink()
+                or any((keep / name).exists() for name in evidence)):
+            print("error: cannot safely archive the current mission", file=sys.stderr)
+            return None
     if current_id and current_id != run["loop_id"] \
             and (abs_dir / "state.json").is_file():
         keep = abs_dir / "runs" / current_id
         keep.mkdir(parents=True, exist_ok=True)
-        for name in ("state.json", "report.md", "report.html", "goal.md"):
+        for name in ("state.json", "report.md", "report.html", "goal.md", "runtime.json"):
             source = abs_dir / name
             if source.is_file():
                 shutil.copy2(source, keep / name)
@@ -1698,6 +1744,21 @@ def prepare_previous_run(target: pathlib.Path, run: dict) -> dict | None:
         if source.is_file():
             shutil.copy2(source, abs_dir / name)
 
+    if switch_workspace:
+        # The same iteration filenames can refer to unrelated work. Switch
+        # the evidence and ledger along with the folder on an explicit Load.
+        keep = abs_dir / "runs" / current_id
+        keep.mkdir(parents=True, exist_ok=True)
+        for name in evidence:
+            current = abs_dir / name
+            if current.exists():
+                current.replace(keep / name)
+            source = archive / name
+            if source.is_dir():
+                shutil.copytree(source, current, symlinks=True)
+            elif source.is_file():
+                shutil.copy2(source, current)
+    runtime = loaded
     runtime["loop_id"] = run["loop_id"]
     # The follow-on extends the loaded run's work, so its objective (kept in
     # the archived goal contract) becomes the mission objective again —
@@ -2099,6 +2160,11 @@ def gate_command(action: str, argv: list[str]) -> int:
             state.setdefault("stop_reason",
                              monitor.get("stop_reason")
                              or "accepted_pending_human_gate")
+        try:
+            require_current_runner(target)
+        except (OSError, ValueError) as exc:
+            print(f"error: cannot deliver: {exc}", file=sys.stderr)
+            return 1
         state["status"] = "COMPLETED"
         state["stop_reason"] = "human_approved"
         state["human_feedback"] = None
@@ -2113,19 +2179,14 @@ def gate_command(action: str, argv: list[str]) -> int:
                                 state.get("tokens_total"))
         print(f"mission {state.get('mission_id')} APPROVED and marked COMPLETED "
               f"(iteration {state.get('iteration')}, cost {cost_text}).")
-        sync_runner(target)
         runner = target / "scripts" / "absoloop-run"
-        if runner.is_file():
-            print("Delivering results per the mission's delivery mode...")
-            delivered = subprocess.run(
-                [sys.executable, str(runner), "--deliver-only"], cwd=target).returncode
-            if delivered != 0:
-                print("warning: delivery step reported a problem — run "
-                      f"'{sys.executable} scripts/absoloop-run --deliver-only' to retry.",
-                      file=sys.stderr)
-        else:
-            print("note: scripts/absoloop-run not found — externalize the result "
-                  "yourself (commit / push / PR).")
+        print("Delivering results per the mission's delivery mode...")
+        delivered = subprocess.run(
+            [sys.executable, str(runner), "--deliver-only"], cwd=target).returncode
+        if delivered != 0:
+            print("warning: delivery step reported a problem — run "
+                  f"'{sys.executable} scripts/absoloop-run --deliver-only' to retry.",
+                  file=sys.stderr)
         sync_zcomb_dashboard()
         print("Full results: absoloop report")
         return 0
@@ -2445,9 +2506,17 @@ def restart_command(argv: list[str]) -> int:
 
 def start_loop(target: pathlib.Path, engine: str, model: str = "",
                announce: bool = True) -> int:
-    sync_runner(target)
+    try:
+        require_current_runner(target)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     sync_result_schema(target)
-    sync_skills(target, engines=(engine,))
+    workspace = pathlib.Path(load_runtime(target).get("workspace") or target)
+    if not workspace.is_dir() or workspace.is_symlink():
+        print(f"error: mission workspace unavailable: {workspace}", file=sys.stderr)
+        return 1
+    sync_skills(workspace, engines=(engine,))
     runner = target / "scripts" / "absoloop-run"
     cmd = [sys.executable, str(runner), "--engine", engine]
     if model:
@@ -2552,14 +2621,13 @@ def scaffold_mission(target: pathlib.Path, objective: str,
                      model: str = "",
                      *,
                      yes: bool = False,
+                     use_project: bool = False,
                      previous_settings: dict | None = None) -> tuple[dict, pathlib.Path]:
     """Create/adopt project files and write runtime + /goal. Returns
     (config, goal_path)."""
     scripts = target / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
-    sync_runner(target)
-    sync_result_schema(target)
-    sync_skills(target)
+    require_current_runner(target)
     for tmpl in ("absoloop-init",):
         src = TEMPLATES / tmpl
         dest = scripts / tmpl
@@ -2571,7 +2639,7 @@ def scaffold_mission(target: pathlib.Path, objective: str,
         if os.name != "nt":
             os.chmod(dest, 0o755)
 
-    if shutil.which("git"):
+    if use_project and shutil.which("git"):
         inside = subprocess.run(
             ["git", "-C", str(target), "rev-parse", "--is-inside-work-tree"],
             capture_output=True, text=True)
@@ -2591,14 +2659,9 @@ def scaffold_mission(target: pathlib.Path, objective: str,
                       "replaces it.")
 
     runtime_path = abs_dir / "runtime.json"
-    existing_config = None
-    if runtime_path.is_file():
-        try:
-            existing_config = json.loads(runtime_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            print(f"warning: {runtime_path} is unreadable — rebuilding it.",
-                  file=sys.stderr)
-
+    if (abs_dir / "state.json").exists() or (abs_dir / "tmp/monitor.json").exists():
+        raise ValueError("A mission already exists. Resume, extend or restart it first.")
+    settings = previous_settings if previous_settings is not None else load_runtime(target)
     for sub in ("tmp", "checkpoints", "schemas", "prompts"):
         (abs_dir / sub).mkdir(parents=True, exist_ok=True)
     sync_result_schema(target)
@@ -2606,44 +2669,44 @@ def scaffold_mission(target: pathlib.Path, objective: str,
     if not critic_path.exists():
         critic_path.write_text(CRITIC_PROMPT, encoding="utf-8")
 
-    if existing_config and not existing_config.get("mission_id"):
-        # Older dashboards could create a runtime containing only gear settings.
-        # Fill the missing mission contract without losing configured limits.
-        defaults = runtime_config(objective, new_loop_id(), delivery_mode, model=model)
-        existing_config = {**defaults, **existing_config}
+    config = runtime_config(objective, new_loop_id(), delivery_mode, model=model)
+    config["mission_id"] = "ABS-" + config["loop_id"]
+    # Carry over limits and provider settings only. A previous contract,
+    # custom critic, workspace or delivery branch needs explicit continuation.
+    for key in ("max_iterations", "min_iterations", "max_cost_usd", "max_wall_seconds",
+                "no_progress_window", "report_beyond_budget", "require_human_approval", *ENGINES):
+        if key in settings:
+            config[key] = settings[key]
 
-    if existing_config:
-        previous_objective = str(existing_config.get("objective", "")).strip()
-        existing_config["objective"] = objective
-        if (objective != previous_objective
-                or validate_thinking_ladder(existing_config.get("thinking_ladder"))):
-            existing_config["thinking_ladder"] = build_thinking_ladder(
-                classify_mission(objective))
-        existing_config.pop("verify_command", None)
-        critic_path_cfg = str(existing_config.get("critic_prompt_path", ""))
-        if critic_path_cfg.startswith(".absolution/"):
-            existing_config["critic_prompt_path"] = (
-                ".absoloop/" + critic_path_cfg[len(".absolution/"):])
-        existing_config.setdefault("loop_id", new_loop_id())
-        existing_config.setdefault("goal_path", ".absoloop/goal.md")
-        existing_config["delivery"] = default_delivery(
-            delivery_mode, existing_config["loop_id"])
-        if model:
-            existing_config["model"] = model
-        config = existing_config
+    if use_project:
+        workspace = target
+        for key in ("critic_prompt_path", "integrity_command"):
+            if key in settings:
+                config[key] = settings[key]
     else:
-        config = runtime_config(objective, new_loop_id(), delivery_mode,
-                                model=model)
-
-    if previous_settings is not None:
-        # New contract and counters. Preserve project limits and engine policies,
-        # never an old continuation, done criteria, approval or delivery branch.
-        config["mission_id"] = "ABS-" + config["loop_id"]
-        for key in ("max_iterations", "min_iterations", "max_cost_usd", "max_wall_seconds",
-                    "no_progress_window", "report_beyond_budget", "require_human_approval",
-                    "critic_prompt_path", *ENGINES):
-            if key in previous_settings:
-                config[key] = previous_settings[key]
+        # Keep mission artifacts outside the launcher repo and its Git tree.
+        # Never adopt an existing directory, even after a restart.
+        base = pathlib.Path.home() / "AbsoLoop-Missions"
+        if base.is_symlink():
+            raise ValueError(f"Refusing a linked mission workspace root: {base}")
+        workspace = base / config["loop_id"]
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=False)
+        config["workspace"] = str(workspace.resolve())
+        (workspace / ".absoloop").mkdir()
+        config["critic_prompt_path"] = ".absoloop/prompts/mission-critic.md"
+        (target / config["critic_prompt_path"]).write_text(CRITIC_PROMPT, encoding="utf-8")
+        if shutil.which("git"):
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            init = subprocess.run(["git", "init", "-q", str(workspace)], env=env,
+                                  capture_output=True, text=True)
+            if init.returncode:
+                raise ValueError(f"Cannot initialize mission repository: {init.stderr.strip()}")
+            exclude = workspace / ".git/info/exclude"
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as stream:
+                stream.write("\n/.absoloop/\n/.claude/skills/\n/.codex/skills/\n/.grok/skills/\n")
+    prep_note(f"mission files: {workspace}")
+    sync_skills(workspace)
 
     runtime_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     goal_path = write_goal(target, config)
@@ -2739,6 +2802,7 @@ def web_briefing(brief, ux, zcomb_mod):
         model=model,
         delivery=delivery,
         target_name=name,
+        use_project=sub.get("useProject", brief.use_project) is True,
         target=str(path),
         adopting=path.is_dir(),
         kinds=classify_mission(objective) or ["general"],
@@ -2780,7 +2844,7 @@ def main(argv: list[str]) -> int:
     # `absoloop`, then opens the Kanban UI when the loop starts.
     if want_zcomb and zcomb_mod is not None and argv and argv[0].startswith("-") \
             and not any(a in ("-o", "--objective", "--engine", "--start", "-y",
-                              "--yes", "--no-start", "-d", "--deliver")
+                              "--yes", "--no-start", "-d", "--deliver", "--use-project")
                         for a in argv):
         # e.g. absoloop --zcomb -C ./proj --port 3141
         return zcomb_mod.zcomb_command(argv)
@@ -2857,6 +2921,9 @@ def main(argv: list[str]) -> int:
              "(e.g. absoloop \"Make all tests pass\")")
     parser.add_argument("-o", "--objective", help="mission objective (one sentence)")
     parser.add_argument("--new-after", help=argparse.SUPPRESS)
+    parser.add_argument("--use-project", action="store_true",
+                        help="work directly in the project, including existing files "
+                             "(default: a new folder in ~/AbsoLoop-Missions)")
     parser.add_argument("-d", "--deliver", choices=sorted(DELIVERY_MODES),
                         help="where accepted work lands (default: local)")
     parser.add_argument("--engine", choices=list(ENGINES),
@@ -2931,21 +2998,9 @@ def main(argv: list[str]) -> int:
         else:
             name = positional
 
-    # Peek at an existing runtime for defaults when adopting a named path.
+    # Starting a mission never implies consent to reuse a prior brief.
     peek_target = _resolve_target(name or ".")
-    existing_objective = ""
-    existing_delivery = ""
-    if (peek_target / ".absoloop" / "runtime.json").is_file():
-        try:
-            peek = json.loads(
-                (peek_target / ".absoloop" / "runtime.json").read_text(encoding="utf-8"))
-            existing_objective = str(peek.get("objective", "")).strip()
-            existing_delivery = str((peek.get("delivery") or {}).get("mode", ""))
-        except (json.JSONDecodeError, OSError):
-            pass
-
-    objective = objective or existing_objective
-    delivery = args.deliver or existing_delivery or "local"
+    delivery = args.deliver or "local"
     if delivery not in DELIVERY_MODES:
         delivery = "local"
     engine = args.engine or (available[0] if available else ENGINES[0])
@@ -3014,6 +3069,7 @@ def main(argv: list[str]) -> int:
         model=model,
         kinds=classify_mission(objective) or ["general"],
         engines_available=available,
+        use_project=args.use_project,
     )
 
     def preview_goal(b) -> None:
@@ -3087,8 +3143,11 @@ def main(argv: list[str]) -> int:
         print("error: a new mission requires an objective and an installed engine.",
               file=sys.stderr)
         return 1
-    archive = (archive_before_mission(target, args.new_after)
-               if args.new_after else contextlib.nullcontext())
+    previous_id = args.new_after
+    if previous_id is None and (target / ".absoloop/state.json").exists():
+        previous_id = load_runtime(target).get("loop_id")
+    archive = (archive_before_mission(target, previous_id)
+               if previous_id else contextlib.nullcontext())
     with collect_prep_notes() as prep_notes:
         # Web launches keep the terminal quiet: gitignore is auto-added
         # (the recommended default) instead of prompting behind the browser.
@@ -3096,7 +3155,8 @@ def main(argv: list[str]) -> int:
             with archive as previous:
                 _config, goal_path = scaffold_mission(
                     target, brief.objective, brief.delivery, model=brief.model,
-                    yes=bool(args.yes or web_launched), previous_settings=previous)
+                    yes=bool(args.yes or web_launched), previous_settings=previous,
+                    use_project=brief.use_project)
         except (OSError, ValueError) as exc:
             print(f"error: could not prepare the mission: {exc}", file=sys.stderr)
             return 1

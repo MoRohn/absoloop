@@ -42,7 +42,7 @@ DEFAULT_PORT = 3141
 # report an older (or no) version on /api/health are replaced instead of
 # retargeted, so the UI never hits 404s on newer endpoints. Keep in sync
 # with API_VERSION in zcomb/monitor/server.js.
-DASHBOARD_API_VERSION = 5
+DASHBOARD_API_VERSION = 6
 HEARTBEAT_STALE_SECONDS = 90
 # A spawned teammate is shown "active" while the mission is live and its
 # spawn event is younger than this; afterwards it flips to "done".
@@ -994,7 +994,7 @@ def _extension_engine_order(preferred: str = "") -> list[str]:
     return [name for name in order if which(name)]
 
 
-def _run_extension_engine(chosen: str, prompt: str) -> str:
+def _run_extension_engine(chosen: str, prompt: str, workspace=None) -> str:
     if chosen == "claude":
         argv = [
             "claude", "-p",
@@ -1009,7 +1009,7 @@ def _run_extension_engine(chosen: str, prompt: str) -> str:
             argv,
             capture_output=True,
             text=True,
-            timeout=_PROPOSE_LLM_TIMEOUT,
+            timeout=_PROPOSE_LLM_TIMEOUT, cwd=workspace,
             stdin=subprocess.DEVNULL,
         )
     elif chosen == "codex":
@@ -1019,7 +1019,7 @@ def _run_extension_engine(chosen: str, prompt: str) -> str:
             input=prompt,
             capture_output=True,
             text=True,
-            timeout=_PROPOSE_LLM_TIMEOUT,
+            timeout=_PROPOSE_LLM_TIMEOUT, cwd=workspace,
         )
     else:
         argv = ["grok", "--prompt-file", "-"]
@@ -1028,7 +1028,7 @@ def _run_extension_engine(chosen: str, prompt: str) -> str:
             input=prompt,
             capture_output=True,
             text=True,
-            timeout=_PROPOSE_LLM_TIMEOUT,
+            timeout=_PROPOSE_LLM_TIMEOUT, cwd=workspace,
         )
 
     text = (proc.stdout or "").strip()
@@ -1045,7 +1045,7 @@ def _run_extension_engine(chosen: str, prompt: str) -> str:
     return text
 
 
-def _call_extension_llm(prompt: str, engine: str = "") -> tuple[str, str]:
+def _call_extension_llm(prompt: str, engine: str = "", workspace=None) -> tuple[str, str]:
     """One-shot headless LLM call. Returns (raw_text, engine_used).
 
     Tries preferred engine first, then other CLIs on PATH when auth/output fails.
@@ -1057,7 +1057,7 @@ def _call_extension_llm(prompt: str, engine: str = "") -> tuple[str, str]:
     errors: list[str] = []
     for chosen in engines:
         try:
-            text = _run_extension_engine(chosen, prompt)
+            text = _run_extension_engine(chosen, prompt, workspace)
             return text, chosen
         except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
             errors.append(str(exc))
@@ -1116,7 +1116,7 @@ def _generate_proposed_extension(ctx: dict, fingerprint: str) -> dict:
     prompt = _build_extension_prompt(ctx)
     preferred = str(ctx.get("engine") or "")
     try:
-        raw, engine = _call_extension_llm(prompt, preferred)
+        raw, engine = _call_extension_llm(prompt, preferred, ctx.get("workspace"))
         parsed = _parse_extension_llm_response(raw)
         if not parsed.get("note"):
             raise RuntimeError("LLM response missing note")
@@ -1467,6 +1467,7 @@ def _build_run_results(
             "iteration": iteration,
             "costUsd": round(cost_usd, 4),
             "projectName": project.name,
+            "workspace": runtime.get("workspace"),
             "loopId": loop_id,
             "engine": str(runtime.get("engine") or ""),
         }
@@ -2718,9 +2719,14 @@ def build_bridge_state(project: pathlib.Path) -> dict:
 
     # Prior loops stay visible: one consolidated Done card each (not wiped
     # on Extend). Current loop keeps its live pipeline / waiting cards.
-    past_run_tasks = _past_run_tasks(
-        abs_dir, current_loop_id=loop_id, now=now)
-    report_tasks = _report_archive_tasks(abs_dir, now=now)
+    if runtime.get("workspace"):
+        # Independent launches retain the archives on disk, outside this board.
+        past_run_tasks = []
+        report_tasks = []
+    else:
+        past_run_tasks = _past_run_tasks(
+            abs_dir, current_loop_id=loop_id, now=now)
+        report_tasks = _report_archive_tasks(abs_dir, now=now)
     # Avoid duplicate cards when a past_run already covers the same loop.
     past_ids = {t["id"] for t in past_run_tasks}
     report_tasks = [
@@ -2935,6 +2941,7 @@ def build_bridge_state(project: pathlib.Path) -> dict:
             "awaitingApproval": bool(awaiting_approval),
             "runKey": run_key,
             "resetId": reset_id(project),
+            "workspace": runtime.get("workspace"),
             "projectName": project_name,
             # Mission wall-clock anchors for the header elapsed timer.
             "startedAt": started if started > 0 and not awaiting else None,

@@ -196,7 +196,7 @@ export default function App() {
   const polling = usePolling(3000);
   const state = polling.state;
   // One boundary for both layouts, portals, focus, drafts and action feedback.
-  const key = JSON.stringify([state?.project, state?.metrics?.resetId]);
+  const key = JSON.stringify([state?.project, state?.metrics?.resetId, state?.metrics?.workspace]);
   return <Dashboard key={key} {...polling} />;
 }
 
@@ -961,6 +961,11 @@ function Dashboard(polling: ReturnType<typeof usePolling>) {
         </div>
       )}
 
+      {!compactActive && metrics?.workspace && (
+        <div style={{ padding: '5px 16px', fontSize: 12, color: mutedColor, overflowWrap: 'anywhere' }}>
+          Mission files · <code style={{ userSelect: 'all', color: textColor }}>{metrics.workspace}</code>
+        </div>
+      )}
       {!compactActive && missionInput}
 
       {/* Main Layout — collapsible sidebars, center fills remainder */}

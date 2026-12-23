@@ -31,6 +31,7 @@ export interface LaunchRequest {
   projectName: string;
   projectFolder: string;
   projectPath: string;
+  useProject?: boolean;
   adopting: boolean;
   delivery: string;
   engine: string;
@@ -103,8 +104,10 @@ const FLAVOR: Record<string, string> = {
 
 function classifyMission(objective: string): string[] {
   const lower = objective.toLowerCase();
+  const software = /\b(add|implement|support|features?|apps?|code|scripts?|api|software|websites?|tools?|cli|ui|components?|functions?|services?|games?)\b/.test(lower);
   const kinds = MISSION_PROFILES
-    .filter(([, keywords]) => keywords.some(k => lower.includes(k)))
+    .filter(([name]) => name !== 'feature' || software)
+    .filter(([, keywords]) => keywords.some(k => k === 'spec' ? /\bspecs?\b/.test(lower) : lower.includes(k)))
     .map(([name]) => name);
   return kinds.length > 0 ? kinds : ['general'];
 }
@@ -133,6 +136,7 @@ export function LaunchModal({ launch, darkMode, dashboard }: {
   );
   const [customModel, setCustomModel] = useState('');
   const [customModelOn, setCustomModelOn] = useState(false);
+  const [useProject, setUseProject] = useState(request.useProject === true);
   const [delivery, setDelivery] = useState(request.delivery || 'local');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -222,6 +226,7 @@ export function LaunchModal({ launch, darkMode, dashboard }: {
             engine,
             model: selectedModel,
             delivery,
+            useProject,
           },
         }),
       });
@@ -555,6 +560,19 @@ export function LaunchModal({ launch, darkMode, dashboard }: {
               }}>
                 {objective.trim()}
               </span>
+            </div>
+
+            <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, cursor: 'pointer' }}>
+                <input type="checkbox" checked={useProject}
+                  onChange={e => setUseProject(e.target.checked)} />
+                Use existing project files
+              </label>
+              <div style={{ color: muted, marginLeft: 21, marginTop: 3, overflowWrap: 'anywhere' }}>
+                {useProject
+                  ? 'Agents can read and edit this project directly, including files from previous missions.'
+                  : 'Starts in a fresh folder under ~/AbsoLoop-Missions. Existing project files stay out of this mission.'}
+              </div>
             </div>
 
             <div>

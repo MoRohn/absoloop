@@ -20,7 +20,7 @@ Absoloop owns the bridge (`absoloop_harness/zcomb.py`). The React app under
 
 ```bash
 absoloop                             # briefing/launch — Kanban opens by default
-absoloop "Make tests pass"           # objective + launch, Kanban opens
+absoloop --use-project "Make tests pass"   # use this repository
 absoloop zcomb -C ./my-mission       # dashboard only (monitor a running mission)
 absoloop zcomb --port 3141 --no-browser
 absoloop --watch                     # launch with the terminal watcher instead
@@ -39,8 +39,11 @@ path, engine, model, delivery and limits, then choose **Launch mission**.
 After a completed, failed, blocked, stopped, rejected or budget-exhausted loop,
 enter a **New mission objective** below the previous objective. Review and launch
 to archive the previous loop in `.absoloop/runs/<loop_id>/`. The new mission
-keeps the working tree and configured limits, defaults to local delivery, and
-starts with fresh counters, history and completion criteria. Use **Resume** or
+keeps configured limits and starts with fresh counters, history and completion
+criteria. By default the builder, critic, checks and delivery use a new folder
+under `~/AbsoLoop-Missions/`. See **Mission files** or `absoloop status` for
+the path. Select **Use existing project files** to work in the original
+project, including previous outputs. This choice applies to one mission. Use **Resume** or
 **Extend** to continue the existing work instead. A live run or pending
 approval keeps new launches disabled.
 
@@ -50,7 +53,7 @@ Choose **Restart** in the full or compact monitor, or run `absoloop restart -C .
 Confirm the project path before continuing. Restart stops the live loop and
 permanently clears the project's AbsoLoop mission history, including archived
 runs, reports, messages, checkpoints, managed worktrees and schedule history.
-Project source files, schedule definitions and dashboard preferences stay in place.
+Project files, mission work folders, schedule definitions and dashboard preferences stay in place.
 
 Open dashboards clear their cards, dialogs, filters and drafts on the next
 refresh and focus the empty **Mission objective** field. Restart leaves the

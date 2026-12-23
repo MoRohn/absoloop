@@ -133,6 +133,7 @@ export interface Metrics {
   runKey?: string;
   projectName?: string;
   projectPath?: string;
+  workspace?: string | null;
   resetId?: string;
   /** Unix seconds — mission wall-clock start (stable across polls). */
   startedAt?: number | null;
@@ -368,7 +369,7 @@ export function usePolling(intervalMs: number = 3000) {
       // A slow pre-reset response must never repaint a cleared board.
       if (request < accepted.current) return;
       accepted.current = request;
-      const identity = JSON.stringify([data.project, data.metrics?.resetId]);
+      const identity = JSON.stringify([data.project, data.metrics?.resetId, data.metrics?.workspace]);
       if (identity !== dashboard.current) {
         dashboard.current = identity;
         restartHold.current = null;

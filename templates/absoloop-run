@@ -35,7 +35,10 @@ import time
 from dataclasses import dataclass, asdict
 from typing import Any, Callable
 
+# ROOT holds the launcher and mission records. Agents, checks and delivery
+# use the mission workspace. Legacy and explicitly adopted projects use ROOT.
 ROOT = pathlib.Path.cwd()
+WORKSPACE: pathlib.Path | None = None
 ABS = ROOT / ".absoloop"
 TMP = ABS / "tmp"
 CHECKPOINTS = ABS / "checkpoints"
@@ -91,8 +94,21 @@ _DELEGATION_POSTURE = {
 }
 
 
+def work_root() -> pathlib.Path:
+    return WORKSPACE or ROOT
+
+
+def provider_file(path: pathlib.Path) -> pathlib.Path:
+    """Keep provider-facing prompt, schema and output paths in this mission."""
+    if not WORKSPACE:
+        return path
+    folder = WORKSPACE / ".absoloop" / "tmp"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / path.name
+
+
 def skills_root(engine: str) -> pathlib.Path:
-    return ROOT / ENGINE_SKILL_DIRS.get(engine, ".claude/skills")
+    return work_root() / ENGINE_SKILL_DIRS.get(engine, ".claude/skills")
 
 
 def delegation_posture(engine: str) -> str:
@@ -429,11 +445,11 @@ def tree_fingerprint() -> str | None:
     iterations that change nothing. None when git cannot answer."""
     if not shutil.which("git"):
         return None
-    status = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=ROOT,
+    status = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=work_root(),
                             text=True, capture_output=True, check=False)
     if status.returncode != 0:
         return None
-    diff = subprocess.run(["git", "diff"], cwd=ROOT,
+    diff = subprocess.run(["git", "diff"], cwd=work_root(),
                           text=True, capture_output=True, check=False)
     combined = status.stdout + "\n" + diff.stdout
     return hashlib.sha256(combined.encode("utf-8")).hexdigest()[:16]
@@ -453,7 +469,7 @@ def run_command(command: str, log_path: pathlib.Path, timeout: int,
             result = subprocess.run(
                 argv,
                 shell=bash is None,
-                cwd=ROOT,
+                cwd=work_root(),
                 text=True,
                 capture_output=True,
                 timeout=timeout,
@@ -580,7 +596,12 @@ def stream_process(command: list[str], wall_seconds: float,
     bound by killing the process; reader threads make this safe on every
     platform (no select() on pipes, which Windows lacks). on_line failures
     are swallowed — narration must never break the run itself."""
-    proc = subprocess.Popen(command, cwd=ROOT, text=True, encoding="utf-8",
+    if WORKSPACE:
+        env = dict(env if env is not None else os.environ)
+        env["PWD"] = str(WORKSPACE)
+        for key in ("OLDPWD", "ABSOLOOP_HOME", "ZCOMB_PROJECT", "ZCOMB_STATE_DIR", "INIT_CWD"):
+            env.pop(key, None)
+    proc = subprocess.Popen(command, cwd=work_root(), text=True, encoding="utf-8",
                             errors="replace", stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                             env=env)
@@ -1249,7 +1270,10 @@ def run_codex(prompt: str, cfg: dict[str, Any], pricing: dict[str, float] | None
         return AgentRun(2, float(cfg.get("max_budget_usd", 5.0)), False,
                         "schema_error", out_path)
     strict_schema = openai_strict_json_schema(raw_schema)
-    strict_path = out_path.with_suffix(".output.schema.json")
+    provider_out = provider_file(out_path)
+    if WORKSPACE:
+        provider_out.unlink(missing_ok=True)
+    strict_path = provider_out.with_suffix(".output.schema.json")
     strict_path.write_text(json.dumps(strict_schema, indent=2) + "\n",
                            encoding="utf-8")
 
@@ -1259,7 +1283,7 @@ def run_codex(prompt: str, cfg: dict[str, Any], pricing: dict[str, float] | None
         "--sandbox", cfg["sandbox"],
         "--output-schema", str(strict_path),
         "--json",
-        "-o", str(out_path),
+        "-o", str(provider_out),
     ]
     if model:
         command += ["--model", model]
@@ -1279,6 +1303,8 @@ def run_codex(prompt: str, cfg: dict[str, Any], pricing: dict[str, float] | None
     with heartbeat(label):
         exit_code, timed_out, stdout, stderr = stream_process(
             command, float(cfg.get("max_wall_seconds", 600)), on_line)
+    if WORKSPACE and provider_out.is_file() and not provider_out.is_symlink():
+        shutil.copyfile(provider_out, out_path)
     events_path.write_text(stdout, encoding="utf-8")
     if timed_out:
         out_path.with_suffix(".stderr.log").write_text(
@@ -1362,12 +1388,15 @@ def run_grok(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
     """Spawn Grok Build headless (streaming-json + --prompt-file)."""
     profile = str(cfg.get("permission_profile") or "edit")
     schema = schema or json.loads(RESULT_SCHEMA.read_text(encoding="utf-8"))
-    schema_path = out_path.with_suffix(".schema.json")
+    provider_out = provider_file(out_path)
+    if WORKSPACE:
+        provider_out.unlink(missing_ok=True)
+    schema_path = provider_out.with_suffix(".schema.json")
     schema_path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
     result_instruction = (
         f"\n\n## Absoloop structured result (required)\n"
         f"When finished, write a single JSON object that validates against the "
-        f"schema at `{schema_path}` to `{out_path}`. The JSON must be the only "
+        f"schema at `{schema_path}` to `{provider_out}`. The JSON must be the only "
         f"contents of that file. Also print the same JSON object as your final "
         f"message so the loop can recover it if the file write fails.\n"
     )
@@ -1376,13 +1405,13 @@ def run_grok(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
             f"\n\nReturn only a JSON object matching the schema at `{schema_path}` "
             "in your final message. Do not write any files.\n"
         )
-    prompt_path = out_path.with_suffix(".prompt.md")
+    prompt_path = provider_out.with_suffix(".prompt.md")
     prompt_path.write_text(prompt.rstrip() + result_instruction, encoding="utf-8")
     command = [
         shutil.which("grok") or "grok",
         "--prompt-file", str(prompt_path),
         "--output-format", "streaming-json",
-        "--cwd", str(ROOT),
+        "--cwd", str(work_root()),
         "--no-auto-update",
     ]
     if model:
@@ -1439,6 +1468,8 @@ def run_grok(prompt: str, cfg: dict[str, Any], out_path: pathlib.Path,
 
     # Prefer a file the agent wrote; fall back to JSON embedded in streamed text.
     structured: dict[str, Any] | None = None
+    if WORKSPACE and profile != "read" and provider_out.is_file() and not provider_out.is_symlink():
+        shutil.copyfile(provider_out, out_path)
     if profile != "read" and out_path.is_file():
         try:
             candidate = json.loads(out_path.read_text(encoding="utf-8"))
@@ -1669,7 +1700,7 @@ def git_changed_files() -> list[str]:
         return []
     # -uall lists each untracked file individually instead of collapsing new
     # directories to 'dir/', which the copy step could not resolve to files.
-    result = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=ROOT,
+    result = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=work_root(),
                             text=True, capture_output=True, check=False)
     if result.returncode != 0:
         return []
@@ -1749,7 +1780,7 @@ def write_report(runtime: dict[str, Any], state: State) -> pathlib.Path:
     elif mode == "out":
         delivery_detail = str(delivery.get("out_dir") or "~/absoloop/out/<loop>")
     else:
-        delivery_detail = "working tree (unstaged)"
+        delivery_detail = f"{work_root()} (unstaged)"
     tokens_note = fmt_tokens(state.tokens_total)
     gen = time.strftime("%Y-%m-%d %H:%M", time.localtime())
     max_iter = runtime.get("max_iterations", "?")
@@ -1895,7 +1926,7 @@ def deliver_results(runtime: dict[str, Any], state: State) -> bool:
                         ["git", "commit", "-m",
                          f"absoloop {state.mission_id} {loop_id}: "
                          f"{runtime.get('objective', 'mission result')}"]):
-            result = subprocess.run(command, cwd=ROOT, text=True,
+            result = subprocess.run(command, cwd=work_root(), text=True,
                                     capture_output=True, check=False)
             if result.returncode != 0:
                 tail = (result.stderr or result.stdout).strip().splitlines()[-1:] or ["unknown error"]
@@ -1912,8 +1943,8 @@ def deliver_results(runtime: dict[str, Any], state: State) -> bool:
         changed = [p for p in git_changed_files() if not p.startswith(".absoloop/")]
         copied = 0
         for rel in changed:
-            src = ROOT / rel
-            if not src.is_file():
+            src = work_root() / rel
+            if not src.is_file() or (WORKSPACE and not src.resolve().is_relative_to(WORKSPACE)):
                 continue  # deletions and directories are recorded in the report
             dest = files_dir / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1988,12 +2019,17 @@ def final_report_run(runtime: dict[str, Any], state: State, engine: str,
         '(disable with "report_beyond_budget": false in runtime.json)', "warn")
     MONITOR.update(phase="final report", agent="reporter",
                    agent_started=time.time())
+    scope = (
+        "Inspect only this mission's current folder. Do not consult other "
+        "workspaces, previous missions or the launcher's repository."
+        if WORKSPACE else
+        "Inspect the working tree and the iteration artifacts under .absoloop/tmp/ "
+        "(prompts, agent results, logs) to determine what was actually accomplished."
+    )
     prompt = (
         "You are writing the final mission report. The mission loop has "
         "stopped because its budget is exhausted; no further build work is "
-        "allowed. Do NOT edit any files. Inspect the working tree and the "
-        "iteration artifacts under .absoloop/tmp/ (prompts, agent results, "
-        "logs) to determine what was actually accomplished.\n\n"
+        f"allowed. Do NOT edit any files. {scope}\n\n"
         f"Mission objective:\n{str(runtime.get('objective') or '').strip()}\n\n"
         f"Definition of done: {json.dumps(runtime.get('definition_of_done', []))}\n\n"
         "Return schema-valid JSON describing the real state of the work:\n"
@@ -2090,7 +2126,19 @@ def main() -> int:
                              "'absoloop approve')")
     args = parser.parse_args()
 
+    global WORKSPACE
     runtime = load_json(RUNTIME_PATH)
+    WORKSPACE = pathlib.Path(runtime["workspace"]) if runtime.get("workspace") else None
+    if WORKSPACE:
+        if (not WORKSPACE.is_absolute() or WORKSPACE.resolve() != WORKSPACE
+                or not (WORKSPACE / ".absoloop").is_dir()
+                or (shutil.which("git") and not (WORKSPACE / ".git").is_dir())):
+            say(f"Mission workspace is missing or moved: {WORKSPACE}", "err")
+            return 2
+        # Git hooks and IDE launchers can override Git's normal cwd discovery.
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+            os.environ.pop(key, None)
     model = mission_model(runtime, args.model, engine=args.engine or "")
     TMP.mkdir(parents=True, exist_ok=True)
 
@@ -2136,6 +2184,7 @@ def main() -> int:
     # One consolidated preparation block, then an explicit hand-off line —
     # everything after "/goal active" is real loop work, not setup noise.
     say(f"mission {state.mission_id}: {runtime['objective']}", "bold")
+    say(f"  mission files: {work_root()}", "dim")
     say(f"  engine {args.engine}"
         + (f" · model {model}" if model else "")
         + f" · budgets {runtime['max_iterations']} iterations · "

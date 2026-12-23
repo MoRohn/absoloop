@@ -100,14 +100,21 @@ in the same session. Re-run anytime with `absoloop setup --force`.
 
 ```bash
 absoloop doctor                    # health check anytime
-absoloop "Make all tests pass"     # Mission Briefing → browser Launch window → go
+absoloop "Draft a business plan"   # start with a fresh workspace
+absoloop --use-project "Make all tests pass"  # work directly on this repository
 ```
+
+Each new mission gets a separate folder in `~/AbsoLoop-Missions/<loop_id>/`.
+ZComb and `absoloop status` show the exact path. **Use existing project files**
+or `--use-project` lets the agents work directly in the project, including
+previous outputs. **Resume** and **Extend** keep the original mission's folder.
+**Restart** clears the mission records and leaves the work folders intact.
 
 The Mission Briefing opens as a two-step **Launch window** in the ZComb UI:
 objective + project, then engine · model · delivery → **Launch mission**.
 Prefer the terminal card? `absoloop --cli` keeps the classic flow
 (**keys:** `Enter` launch · `o` objective · `e` engine · `m` model ·
-`d` delivery · `n` rename · `g` preview `/goal` · `q` abort ·
+`d` delivery · `w` workspace · `n` rename · `g` preview `/goal` · `q` abort ·
 `-y` skip review).
 
 ```bash
@@ -194,7 +201,7 @@ See `templates/skills/toolbox.json`.
 | Mode | Result |
 |---|---|
 | `local` | Changes stay unstaged (default) |
-| `git` | Commit to `absoloop/<loop_id>` |
+| `git` | Commit to `absoloop/<loop_id>` in the selected workspace |
 | `out` | Export files + report to `~/absoloop/out/<loop_id>/` |
 
 ### Observability
@@ -215,7 +222,7 @@ flag or command needed.
 
 ```bash
 absoloop                               # briefing/launch — ZComb UI opens by default
-absoloop "Make all tests pass"         # objective + launch, ZComb UI opens
+absoloop --use-project "Make all tests pass"  # work on this repository
 absoloop zcomb -C ./my-mission         # dashboard only (monitor a running mission)
 absoloop --watch                       # prefer the classic terminal watcher instead
 ```

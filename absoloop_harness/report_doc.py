@@ -131,6 +131,7 @@ class MissionReport:
     agent_runs: int = 0
     integrity_ok: Optional[bool] = None
     human_decision: str = ""
+    workspace: Optional[pathlib.Path] = None
 
     @property
     def status_label(self) -> str:
@@ -433,6 +434,7 @@ def _git_changed_paths(target: pathlib.Path) -> List[str]:
         result = subprocess.run(
             ["git", "status", "--porcelain"],
             cwd=target, text=True, capture_output=True, check=False,
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         )
     except OSError:
         return []
@@ -872,7 +874,8 @@ def collect_report(project: pathlib.Path) -> Optional[MissionReport]:
     delivery = runtime.get("delivery") if isinstance(runtime.get("delivery"), dict) else {}
     timeline, highlights, stats = _timeline_from_ledger(target)
     status = str(state.get("status") or "IDLE")
-    git_files, skills = _split_files_and_skills(_git_changed_paths(target))
+    workspace = pathlib.Path(runtime["workspace"]) if runtime.get("workspace") else None
+    git_files, skills = _split_files_and_skills(_git_changed_paths(workspace or target))
     changed_files = _select_changed_files(git_files, highlights)
     latest = str(state.get("latest_agent_result") or "")
     final_summary = ""
@@ -888,7 +891,8 @@ def collect_report(project: pathlib.Path) -> Optional[MissionReport]:
         status=status,
         stop_reason=str(state.get("stop_reason") or ""),
         delivery_mode=str(delivery.get("mode") or "local"),
-        delivery_detail=_delivery_detail(delivery),
+        workspace=workspace,
+        delivery_detail=(_delivery_detail(delivery) + (f" · {workspace}" if workspace else "")),
         iteration=int(state.get("iteration") or 0),
         max_iterations=int(runtime.get("max_iterations") or 0),
         cost_usd=float(state.get("cost_usd") or 0),
@@ -2358,7 +2362,12 @@ def _render_evidence_gallery_html(report: MissionReport) -> str:
         return '<p class="empty">No screenshots or visual proof attached.</p>'
     cards: List[str] = []
     for path in paths:
-        resolved = _resolve_evidence_path(report.project, path)
+        if report.workspace:
+            # Never fall back to a same-named file in the launcher's cwd.
+            candidate = (report.workspace / path).resolve()
+            resolved = candidate if candidate.is_relative_to(report.workspace) and candidate.is_file() else None
+        else:
+            resolved = _resolve_evidence_path(report.project, path)
         uri = _image_data_uri(resolved) if resolved else ""
         caption = _evidence_caption(path)
         short = _short_path(path)

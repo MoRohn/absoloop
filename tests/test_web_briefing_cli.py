@@ -44,6 +44,13 @@ def _zcomb_mod(outcome: dict, begin_ok: bool = True) -> mock.Mock:
 
 
 class WebBriefingCliTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        patcher = mock.patch.object(pathlib.Path, "home", return_value=pathlib.Path(home.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_launch_after_legacy_settings_creates_complete_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = pathlib.Path(tmp)

@@ -108,6 +108,7 @@ class Briefing:
     max_cost_usd: float = 50.0
     max_wall_hours: float = 3.0
     engines_available: Tuple[str, ...] = ()
+    use_project: bool = False
 
 
 def launch_request(brief: Briefing, engines: list[dict]) -> dict:
@@ -121,6 +122,7 @@ def launch_request(brief: Briefing, engines: list[dict]) -> dict:
         "projectFolder": target.name or str(target),
         "projectPath": str(target),
         "adopting": brief.adopting,
+        "useProject": brief.use_project,
         "delivery": brief.delivery,
         "engine": brief.engine,
         "model": resolve_model(brief.engine, brief.model),
@@ -248,6 +250,8 @@ def render_card(brief: Briefing) -> str:
         "",
         f"  {tint('cyan', 'project')}   {proj_label}  "
         f"{tint('dim', f'({where})')}",
+        f"  {tint('cyan', 'files')}     "
+        + ("Use existing project files" if brief.use_project else "Fresh folder in ~/AbsoLoop-Missions"),
         f"  {tint('cyan', 'profile')}   {kinds_label}",
         f"  {tint('cyan', 'engine')}    {brief.engine}  {engine_mark}",
         f"  {tint('cyan', 'model')}     {model}{model_note}",
@@ -261,6 +265,7 @@ def render_card(brief: Briefing) -> str:
         + tint("dim", "e") + " engine   "
         + tint("dim", "m") + " model",
         "  " + tint("dim", "d") + " delivery   "
+        + tint("dim", "w") + " workspace   "
         + tint("dim", "n") + " rename   "
         + tint("dim", "g") + " preview /goal   "
         + tint("dim", "q") + " abort",
@@ -330,6 +335,9 @@ def review_loop(
             current = replace(
                 current, model=pick_model(current.engine, current.model))
             continue
+        if key in ("w", "workspace"):
+            current = replace(current, use_project=not current.use_project)
+            continue
         if key in ("d", "delivery", "deliver"):
             current = replace(
                 current,
@@ -385,7 +393,7 @@ def prep_summary(brief: Briefing, goal_rel: str,
     print(tint("accent", "  ∞ ") + tint("bold", "MISSION PREP")
           + tint("dim", "  ·  workspace ready"))
     print(tint("dim", "  " + rule))
-    print(f"    {tint('cyan', 'workspace')}  {brief.target}  "
+    print(f"    {tint('cyan', 'project')}    {brief.target}  "
           + tint("dim", f"({where})"))
     print(f"    {tint('cyan', 'goal')}       {goal_rel}  "
           + tint("dim", "(contract the loop re-reads every iteration)"))
