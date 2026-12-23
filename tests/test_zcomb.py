@@ -102,7 +102,7 @@ class BridgeStateTests(unittest.TestCase):
                     self.assertEqual(draft["model"], "opus")
                     self.assertEqual(draft["delivery"], "local")
 
-    def test_mission_entry_only_before_first_run(self):
+    def test_mission_entry_for_unstarted_scaffold_and_unsafe_states(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = pathlib.Path(tmp)
             abs_dir = project / ".absoloop"
@@ -128,6 +128,34 @@ class BridgeStateTests(unittest.TestCase):
                     _write(abs_dir / path, payload)
                     self.assertIsNone(zcomb.build_bridge_state(project)["metrics"]["newMission"])
                     (abs_dir / path).unlink()
+
+    def test_new_mission_after_settled_run_keeps_the_previous_objective(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            root = project / ".absoloop"
+            _write(root / "runtime.json", {
+                "loop_id": "loop-existing", "objective": "Old mission",
+                "delivery": {"mode": "git"}, "max_iterations": 7,
+                "continuation": {"note": "Earlier extension"},
+            })
+            for status in ("COMPLETED", "FAILED", "BLOCKED", "STOPPED",
+                           "BUDGET_EXHAUSTED", "REJECTED"):
+                with self.subTest(status=status):
+                    _write(root / "state.json", {"status": status, "iteration": 3})
+                    _write(root / "tmp/monitor.json", {"status": status, "heartbeat_ts": 1})
+                    metrics = zcomb.build_bridge_state(project)["metrics"]
+                    self.assertEqual(metrics["displayedObjective"], "Earlier extension")
+                    draft = metrics["newMission"]
+                    self.assertEqual(draft["previousLoopId"], "loop-existing")
+                    self.assertEqual(draft["objective"], "")
+                    self.assertEqual(draft["delivery"], "local")
+                    self.assertEqual(draft["budgets"]["maxIterations"], 7)
+            for status in ("EXECUTING", "READY", "AWAITING_APPROVAL", "FINAL_REVIEW"):
+                _write(root / "state.json", {"status": status})
+                self.assertIsNone(zcomb.build_bridge_state(project)["metrics"]["newMission"])
+            _write(root / "state.json", {"status": "COMPLETED"})
+            _write(root / "tmp/monitor.json", {"pid": os.getpid(), "heartbeat_ts": time.time()})
+            self.assertIsNone(zcomb.build_bridge_state(project)["metrics"]["newMission"])
 
     def test_live_executing_maps_pipeline(self):
         with tempfile.TemporaryDirectory() as tmp:

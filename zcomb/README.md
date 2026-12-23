@@ -36,7 +36,13 @@ Opening the dashboard alone starts no work. On a local board with no current run
 type a **Mission objective** and choose **Review mission**. Check the project
 path, engine, model, delivery and limits, then choose **Launch mission**.
 **Back** returns to your draft. Active runs show the objective read-only.
-Use **Extend** for a follow-on objective after a run ends.
+After a completed, failed, blocked, stopped, rejected or budget-exhausted loop,
+enter a **New mission objective** below the previous objective. Review and launch
+to archive the previous loop in `.absoloop/runs/<loop_id>/`. The new mission
+keeps the working tree and configured limits, defaults to local delivery, and
+starts with fresh counters, history and completion criteria. Use **Resume** or
+**Extend** to continue the existing work instead. A live run or pending
+approval keeps new launches disabled.
 
 ## Switching to the terminal Watcher
 

@@ -1614,7 +1614,12 @@ def mission_runs(target: pathlib.Path) -> list[dict]:
             objective = str(runtime.get("objective", "")).strip()
         summary = ""
         if state.get("latest_agent_result"):
-            summary = agent_summary(target, str(state["latest_agent_result"]))
+            result = pathlib.Path(state["latest_agent_result"])
+            if archive and (archive / "runtime.json").is_file() and result.parts[:1] == (".absoloop",):
+                # New missions reuse iteration filenames, so read the archived copy.
+                summary = agent_summary(archive, str(pathlib.Path(*result.parts[1:])))
+            else:
+                summary = agent_summary(target, str(result))
         return {
             "loop_id": loop_id,
             "current": current,
@@ -2450,11 +2455,52 @@ def _run_setup(argv: list[str]):
     return (0 if result.providers_ready or yes else 2, result)
 
 
+@contextlib.contextmanager
+def archive_before_mission(target: pathlib.Path, previous: str):
+    """Archive one finished loop. Restore it if preparing the next one fails."""
+    from absoloop_harness import zcomb
+
+    root = target / ".absoloop"
+    runtime = load_runtime(target)
+    state = json.loads((root / "state.json").read_text(encoding="utf-8"))
+    if (not previous or not isinstance(state, dict) or not isinstance(runtime, dict)
+            or zcomb.finished_loop_id(runtime, state, load_monitor(target)) != previous
+            or (root / "zcomb/restarting.json").exists()):
+        raise ValueError("The previous loop changed or is still running. Refresh the board.")
+
+    archive = root / "runs" / previous
+    if archive.is_symlink() or (root / "runs").is_symlink():
+        raise ValueError("Cannot archive a mission through a symlink.")
+    archive.mkdir(parents=True, exist_ok=True)
+    # The runner already mirrors state and reports here at each stop.
+    # Everything else must be unused before moving the live files.
+    for name in ("runtime.json", "ledger.jsonl", "tmp", "checkpoints", "manifest.json"):
+        if (archive / name).exists():
+            raise ValueError(f"Archive already in use: {archive}")
+
+    def restore(source, dest):
+        if dest.is_dir():
+            dest.rmdir()  # empty scaffold directory only
+        source.replace(dest)
+
+    with contextlib.ExitStack() as rollback:
+        for name in ("state.json", "runtime.json", "goal.md", "report.md",
+                     "report.html", "ledger.jsonl", "checkpoints", "tmp"):
+            source = root / name
+            if name not in ("state.json", "runtime.json") and not source.exists():
+                continue
+            source.replace(archive / name)
+            rollback.callback(restore, archive / name, source)
+        yield runtime
+        rollback.pop_all()
+
+
 def scaffold_mission(target: pathlib.Path, objective: str,
                      delivery_mode: str,
                      model: str = "",
                      *,
-                     yes: bool = False) -> tuple[dict, pathlib.Path]:
+                     yes: bool = False,
+                     previous_settings: dict | None = None) -> tuple[dict, pathlib.Path]:
     """Create/adopt project files and write runtime + /goal. Returns
     (config, goal_path)."""
     scripts = target / "scripts"
@@ -2536,6 +2582,16 @@ def scaffold_mission(target: pathlib.Path, objective: str,
     else:
         config = runtime_config(objective, new_loop_id(), delivery_mode,
                                 model=model)
+
+    if previous_settings is not None:
+        # New contract and counters. Preserve project limits and engine policies,
+        # never an old continuation, done criteria, approval or delivery branch.
+        config["mission_id"] = "ABS-" + config["loop_id"]
+        for key in ("max_iterations", "min_iterations", "max_cost_usd", "max_wall_seconds",
+                    "no_progress_window", "report_beyond_budget", "require_human_approval",
+                    "critic_prompt_path", *ENGINES):
+            if key in previous_settings:
+                config[key] = previous_settings[key]
 
     runtime_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     goal_path = write_goal(target, config)
@@ -2748,6 +2804,7 @@ def main(argv: list[str]) -> int:
         help="project name, '.', or a quoted objective "
              "(e.g. absoloop \"Make all tests pass\")")
     parser.add_argument("-o", "--objective", help="mission objective (one sentence)")
+    parser.add_argument("--new-after", help=argparse.SUPPRESS)
     parser.add_argument("-d", "--deliver", choices=sorted(DELIVERY_MODES),
                         help="where accepted work lands (default: local)")
     parser.add_argument("--engine", choices=list(ENGINES),
@@ -2972,12 +3029,25 @@ def main(argv: list[str]) -> int:
     model = resolve_model(brief.engine, brief.model)
     brief = __import__("dataclasses").replace(brief, model=model)
     launch = not args.no_start
+    if args.new_after is not None and (
+            not args.new_after or not args.yes or not (args.objective or "").strip()
+            or not launch or brief.engine not in available):
+        print("error: a new mission requires an objective and an installed engine.",
+              file=sys.stderr)
+        return 1
+    archive = (archive_before_mission(target, args.new_after)
+               if args.new_after else contextlib.nullcontext())
     with collect_prep_notes() as prep_notes:
         # Web launches keep the terminal quiet: gitignore is auto-added
         # (the recommended default) instead of prompting behind the browser.
-        _config, goal_path = scaffold_mission(
-            target, brief.objective, brief.delivery, model=brief.model,
-            yes=bool(args.yes or web_launched))
+        try:
+            with archive as previous:
+                _config, goal_path = scaffold_mission(
+                    target, brief.objective, brief.delivery, model=brief.model,
+                    yes=bool(args.yes or web_launched), previous_settings=previous)
+        except (OSError, ValueError) as exc:
+            print(f"error: could not prepare the mission: {exc}", file=sys.stderr)
+            return 1
     ux.prep_summary(brief, str(goal_path.relative_to(target)),
                     notes=prep_notes, launching=launch)
 

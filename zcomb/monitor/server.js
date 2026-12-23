@@ -16,7 +16,7 @@ const PORT = Number(process.env.ZCOMB_PORT || process.env.PORT || 3141);
  * version, so UI builds never talk to a server missing newer endpoints.
  * Bump whenever the REST surface changes (e.g. new endpoints like /api/monitor).
  */
-const API_VERSION = 3;
+const API_VERSION = 4;
 
 /** Mutable binding — retargetable when a new Absoloop run/project activates. */
 let STATE_DIR = resolve(
@@ -35,7 +35,10 @@ app.use(express.static(join(__dirname, 'dist')));
 
 // Helper to read state files safely
 function readStateFile(filename) {
-  const filepath = join(STATE_DIR, filename);
+  return readJsonFile(join(STATE_DIR, filename));
+}
+
+function readJsonFile(filepath) {
   if (!existsSync(filepath)) return null;
   try {
     return JSON.parse(readFileSync(filepath, 'utf-8'));
@@ -462,7 +465,7 @@ function syncDashboardBridge() {
 // API: Get all state in one call
 app.get('/api/state', (_req, res) => {
   const metrics = readStateFile('metrics.json');
-  if (metrics?.newMission && existsSync(join(PROJECT_ROOT, '.absoloop', 'state.json'))) {
+  if (metrics?.newMission && !matchesLaunchState(PROJECT_ROOT, metrics.newMission)) {
     // The runner may have checkpointed before the next bridge refresh.
     metrics.newMission = null;
   }
@@ -700,6 +703,20 @@ app.get('/api/launch', (_req, res) => {
 // browser may confirm the bridged directory, never choose a different cwd.
 const starting = new Set();
 
+function matchesLaunchState(project, draft) {
+  const root = join(project, '.absoloop');
+  const statePath = join(root, 'state.json');
+  if (existsSync(join(root, 'zcomb', 'restarting.json'))) return false;
+  if (!draft.previousLoopId) {
+    return !existsSync(statePath) && !existsSync(join(root, 'tmp', 'monitor.json'));
+  }
+  const runtime = readJsonFile(join(root, 'runtime.json'));
+  const state = readJsonFile(statePath);
+  return runtime?.loop_id === draft.previousLoopId
+    && ['COMPLETED', 'FAILED', 'BLOCKED', 'BUDGET_EXHAUSTED', 'STOPPED', 'REJECTED']
+      .includes(String(state?.status || '').toUpperCase());
+}
+
 function startMission(req, res, submission) {
   const project = resolveProjectRoot();
   const absDir = join(project, '.absoloop');
@@ -714,10 +731,9 @@ function startMission(req, res, submission) {
     return res.status(403).json({ ok: false, error: 'Launch from the local Kanban dashboard.' });
   }
   if (!draft || draft.projectPath !== project || req.body.projectPath !== project
-      || projectName !== '.' || !metrics.awaitingRun || metrics.live || metrics.awaitingApproval
-      || starting.has(project) || existsSync(statePath)
-      || existsSync(join(absDir, 'tmp', 'monitor.json'))
-      || existsSync(join(absDir, 'zcomb', 'restarting.json'))) {
+      || projectName !== '.' || metrics.live || metrics.awaitingApproval
+      || req.body.previousLoopId !== draft.previousLoopId
+      || starting.has(project) || !matchesLaunchState(project, draft)) {
     return res.status(409).json({ ok: false, error: 'The project or run changed. Refresh the board before launching.' });
   }
   if (!draft.engines.some(e => e.id === engine && e.available)
@@ -730,6 +746,7 @@ function startMission(req, res, submission) {
   // input in separate option values, including objectives beginning with "-".
   const args = [resolveAbsoloopBin(), '.', '--yes', `--objective=${objective}`,
     `--engine=${engine}`, `--model=${model}`, `--deliver=${delivery}`];
+  if (draft.previousLoopId) args.push(`--new-after=${draft.previousLoopId}`);
   let child;
   try {
     child = spawn(process.env.ZCOMB_PYTHON || process.env.PYTHON || 'python3', args, {
@@ -746,6 +763,13 @@ function startMission(req, res, submission) {
   // Wait for its first checkpoint and surface any earlier CLI errors.
   const check = () => {
     if (res.headersSent || !existsSync(statePath)) return;
+    if (draft.previousLoopId) {
+      // An old terminal checkpoint exists even if preparation fails.
+      const runtime = readJsonFile(join(absDir, 'runtime.json'));
+      const state = readJsonFile(statePath);
+      if (!runtime?.loop_id || runtime.loop_id === draft.previousLoopId
+          || !state?.mission_id || state.mission_id !== runtime.mission_id) return;
+    }
     clearInterval(timer);
     if (project === PROJECT_ROOT) syncDashboardBridge();
     res.json({ ok: true, status: 'launched' });
@@ -859,6 +883,9 @@ app.post('/api/actions/:action', async (req, res) => {
     return;
   }
 
+  if (starting.has(project) && ['extend', 'resume'].includes(action)) {
+    return res.status(409).json({ ok: false, error: 'A mission is starting.' });
+  }
   const extraArgs = [];
   let extendNote = '';
 

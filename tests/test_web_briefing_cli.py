@@ -1,6 +1,7 @@
 """Web Mission Briefing (browser Launch modal) — CLI-side handshake."""
 from __future__ import annotations
 
+import json
 import pathlib
 import tempfile
 import unittest
@@ -57,6 +58,66 @@ class WebBriefingCliTests(unittest.TestCase):
             self.assertTrue(config["mission_id"])
             self.assertIn("builder", config["claude"])
             self.assertIn("Fix the CSV export", goal.read_text(encoding="utf-8"))
+
+    def test_new_mission_archives_evidence_and_starts_an_independent_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            root = project / ".absoloop"
+            old = cli.runtime_config("Original mission", "loop-old", "git")
+            old.update(continuation={"note": "old task"}, max_iterations=7,
+                       definition_of_done=["Obsolete requirement"])
+            for folder in ("tmp", "checkpoints", "runs/loop-old"):
+                (root / folder).mkdir(parents=True)
+            records = {
+                "runtime.json": json.dumps(old),
+                "state.json": json.dumps({"status": "BLOCKED",
+                                          "latest_agent_result": ".absoloop/tmp/result.json"}),
+                "tmp/result.json": '{"summary":"old summary"}',
+                "goal.md": "previous goal", "report.md": "report", "report.html": "html",
+                "ledger.jsonl": '{"type":"extension","note":"old task"}',
+                "tmp/monitor.json": '{"status":"BLOCKED"}',
+                "checkpoints/last.json": "previous checkpoint",
+            }
+            for name, content in records.items():
+                (root / name).write_text(content, encoding="utf-8")
+            (root / "runs/loop-old/state.json").write_text("{}", encoding="utf-8")
+            with cli.archive_before_mission(project, "loop-old") as settings:
+                config, goal = cli.scaffold_mission(
+                    project, "Write a user guide", "local", yes=True, previous_settings=settings)
+            self.assertNotEqual(config["mission_id"], old["mission_id"])
+            self.assertNotEqual(config["loop_id"], "loop-old")
+            self.assertEqual(config["max_iterations"], 7)
+            self.assertEqual(config["delivery"]["mode"], "local")
+            self.assertNotIn("continuation", config)
+            self.assertNotIn("Obsolete requirement", goal.read_text(encoding="utf-8"))
+            for name, content in records.items():
+                self.assertEqual((root / "runs/loop-old" / name).read_text(encoding="utf-8"), content)
+                if name not in ("goal.md", "runtime.json"):
+                    self.assertFalse((root / name).exists())
+
+            (root / "tmp/result.json").write_text('{"summary":"new summary"}', encoding="utf-8")
+            self.assertEqual(cli.mission_runs(project)[0]["summary"], "old summary")
+
+    def test_new_mission_rollback_and_stale_or_unapproved_run_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = pathlib.Path(tmp)
+            root = project / ".absoloop"
+            (root / "tmp").mkdir(parents=True)
+            runtime = '{"loop_id":"loop-old"}'
+            (root / "runtime.json").write_text(runtime, encoding="utf-8")
+            for status, loop in (("COMPLETED", "wrong-loop"), ("AWAITING_APPROVAL", "loop-old"),
+                                 ("EXECUTING", "loop-old"), ("FAILED", "loop-old")):
+                state = json.dumps({"status": status})
+                (root / "state.json").write_text(state, encoding="utf-8")
+                with self.assertRaises(OSError if status == "FAILED" else ValueError):
+                    with cli.archive_before_mission(project, loop):
+                        self.assertEqual(status, "FAILED")
+                        (root / "tmp").mkdir()
+                        (root / "runtime.json").write_text("{}", encoding="utf-8")
+                        raise OSError("scaffold failed")
+                self.assertEqual((root / "state.json").read_text(encoding="utf-8"), state)
+                self.assertEqual((root / "runtime.json").read_text(encoding="utf-8"), runtime)
+                self.assertTrue((root / "tmp").is_dir())
 
     def test_submission_maps_to_confirmed_briefing(self):
         zc = _zcomb_mod({
