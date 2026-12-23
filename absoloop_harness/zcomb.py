@@ -40,7 +40,7 @@ DEFAULT_PORT = 3141
 # report an older (or no) version on /api/health are replaced instead of
 # retargeted, so the UI never hits 404s on newer endpoints. Keep in sync
 # with API_VERSION in zcomb/monitor/server.js.
-DASHBOARD_API_VERSION = 3
+DASHBOARD_API_VERSION = 4
 HEARTBEAT_STALE_SECONDS = 90
 # A spawned teammate is shown "active" while the mission is live and its
 # spawn event is younger than this; afterwards it flips to "done".
@@ -118,6 +118,7 @@ PHASE_PIPELINE = [
 # the Kanban Approve button stays dark if we keep trusting the monitor.
 _GATE_OR_TERMINAL_STATUSES = frozenset({
     "AWAITING_APPROVAL",
+    "FAILED",
     "COMPLETED",
     "BLOCKED",
     "BUDGET_EXHAUSTED",
@@ -195,7 +196,7 @@ def _agent_status(live: bool, role: str, monitor: dict, state: dict) -> str:
     status = str(state.get("status") or monitor.get("status") or "").upper()
     if status in ("COMPLETED",):
         return "done"
-    if status in ("BLOCKED", "BUDGET_EXHAUSTED", "REJECTED"):
+    if status in ("FAILED", "BLOCKED", "BUDGET_EXHAUSTED", "REJECTED"):
         return "blocked"
     if not live:
         return "idle"
@@ -1206,19 +1207,17 @@ def generate_proposed_extension_main(project: str, fingerprint: str) -> int:
             return 1
         fp = fingerprint or str(ctx.get("fingerprint") or "")
         payload = _generate_proposed_extension(ctx, fp)
+        # A new mission may have archived this worker's tmp directory.
+        if _read_json(ctx_path).get("fingerprint") != fp:
+            return 0
         _write_proposed_extension(abs_dir, payload)
         return 0
     except Exception:
         return 1
     finally:
         try:
-            lock.unlink(missing_ok=True)  # type: ignore[call-arg]
-        except TypeError:
-            if lock.exists():
-                try:
-                    lock.unlink()
-                except OSError:
-                    pass
+            if not fingerprint or f":{fingerprint}:" in lock.read_text(encoding="utf-8"):
+                lock.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -1241,7 +1240,8 @@ def _ensure_proposed_extension(
 
     # Polling a stopped mission must not spend more budget or retry a
     # rate-limited provider just to suggest the next extension.
-    if ctx.get("status") == "BUDGET_EXHAUSTED" or ctx.get("stopReason") == "provider_rate_limit":
+    if (ctx.get("status") in ("BUDGET_EXHAUSTED", "FAILED")
+            or ctx.get("stopReason") == "provider_rate_limit"):
         proposal = {**_heuristic_extension_proposal(ctx), "fingerprint": fingerprint}
         _write_proposed_extension(abs_dir, proposal)
         return proposal
@@ -1824,7 +1824,9 @@ def _archived_loop_summaries(
             cost = float(state.get("cost_usd") or 0)
         except (TypeError, ValueError):
             cost = 0.0
-        focus = notes.get(entry.name) or ""
+        archived = _read_json(entry / "runtime.json")
+        focus = (notes.get(entry.name) or (archived.get("continuation") or {}).get("note")
+                 or archived.get("objective") or "")
         rows.append({
             "loopId": entry.name,
             "status": status_u,
@@ -2269,7 +2271,7 @@ def _pipeline_status(name: str, live: bool, status: str, phase: str,
     """Map Absoloop lifecycle → Kanban column for a named pipeline task."""
     status = (status or "").upper()
     phase = (phase or "").lower()
-    terminal_fail = status in ("BLOCKED", "BUDGET_EXHAUSTED", "REJECTED", "STOPPED")
+    terminal_fail = status in ("FAILED", "BLOCKED", "BUDGET_EXHAUSTED", "REJECTED", "STOPPED")
     terminal_done = status == "COMPLETED"
 
     order = ["scaffold", "execute", "integrity", "critic", "gate", "deliver"]
@@ -2420,6 +2422,17 @@ def _run_key(loop_id: str, *, awaiting: bool, started: Any = None) -> str:
     return f"{lid}:active"
 
 
+def finished_loop_id(runtime: dict, state: dict, monitor: dict) -> str:
+    """Only a settled, identifiable loop can be archived for a new mission."""
+    status = str(state.get("status") or "").upper()
+    loop_id = str(runtime.get("loop_id") or "")
+    if (status not in _GATE_OR_TERMINAL_STATUSES or status == "AWAITING_APPROVAL"
+            or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", loop_id)
+            or monitor_is_live(monitor)):
+        return ""
+    return loop_id
+
+
 def build_bridge_state(project: pathlib.Path) -> dict:
     """Translate Absoloop mission artifacts into ZComb dashboard state."""
     abs_dir = project / ".absoloop"
@@ -2428,6 +2441,7 @@ def build_bridge_state(project: pathlib.Path) -> dict:
     state = _read_json(abs_dir / "state.json")
     runtime = _read_json(abs_dir / "runtime.json")
     live = monitor_is_live(monitor)
+    finished = finished_loop_id(runtime, state, monitor) if not live else ""
 
     loop_id = str(runtime.get("loop_id") or "").strip()
     monitor_loop = str(monitor.get("loop_id") or "").strip()
@@ -2648,7 +2662,7 @@ def build_bridge_state(project: pathlib.Path) -> dict:
             col = "in_progress"
         elif i == iteration and status == "FINAL_REVIEW":
             col = "review"
-        elif i == iteration and status in ("BLOCKED", "BUDGET_EXHAUSTED", "REJECTED"):
+        elif i == iteration and status in ("FAILED", "BLOCKED", "BUDGET_EXHAUSTED", "REJECTED"):
             col = "failed"
         elif i == iteration and status in ("AWAITING_APPROVAL", "COMPLETED"):
             col = "done"
@@ -2882,12 +2896,12 @@ def build_bridge_state(project: pathlib.Path) -> dict:
         active_engine=engine if engine != "builder" else "",
     )
     new_mission = None
-    if can_start and awaiting:
+    if (can_start and awaiting) or (finished and not restart_marker and not awaiting):
         from .briefing import Briefing, launch_request
         brief = Briefing(
             target=str(project.resolve()), target_name=".", adopting=True,
-            objective=str(runtime.get("objective") or ""),
-            delivery=(runtime.get("delivery") or {}).get("mode", "local"),
+            objective="" if finished else str(runtime.get("objective") or ""),
+            delivery="local" if finished else (runtime.get("delivery") or {}).get("mode", "local"),
             engine=settings["engine"], model=settings["model"], kinds=[],
             max_iterations=runtime.get("max_iterations", Briefing.max_iterations),
             max_cost_usd=runtime.get("max_cost_usd", Briefing.max_cost_usd),
@@ -2895,6 +2909,8 @@ def build_bridge_state(project: pathlib.Path) -> dict:
                 "max_wall_seconds", Briefing.max_wall_hours * 3600)) / 3600,
         )
         new_mission = launch_request(brief, settings["engines"])
+        if finished:
+            new_mission["previousLoopId"] = finished
 
     return {
         "agents": {"agents": agents},

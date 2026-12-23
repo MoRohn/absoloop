@@ -225,6 +225,9 @@ On launch, opens [http://localhost:3141](http://localhost:3141) and bridges
 Use `absoloop zcomb` anytime to open the dashboard without starting a mission.
 On an idle board, enter the **Mission objective** above the task board, choose
 **Review mission**, then confirm **Launch mission** to run in the displayed project.
+After a loop completes, fails or is blocked, **New mission objective** starts
+a separate mission in the same project and archives the previous loop.
+**Resume** and **Extend** continue the existing mission.
 
 **Switching monitors:** the gear menu in the UI has a **Monitor** setting —
 picking *Watcher (CLI)* opens `absoloop watch` in a new terminal and makes the

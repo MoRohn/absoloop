@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LaunchModal, type LaunchRequest } from './LaunchModal';
 
-/** The bridge supplies a request only for a project with no run to resume. */
+/** Separate from Resume and Extend, even when the previous loop is still visible. */
 export function MissionInput({ request, darkMode, onStarted }: {
   request: LaunchRequest;
   darkMode: boolean;
@@ -27,7 +27,9 @@ export function MissionInput({ request, darkMode, onStarted }: {
       }}
     >
       <div className="mission-heading">
-        <label htmlFor="mission-objective">Mission objective</label>
+        <label htmlFor="mission-objective">
+          {request.previousLoopId ? 'New mission objective' : 'Mission objective'}
+        </label>
         <span title={request.projectPath}>Project · {request.projectFolder}</span>
       </div>
       <textarea

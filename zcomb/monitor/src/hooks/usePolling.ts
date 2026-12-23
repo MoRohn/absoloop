@@ -223,6 +223,7 @@ export interface AppState {
 
 const TERMINAL_STATUSES = new Set([
   'COMPLETED',
+  'FAILED',
   'BLOCKED',
   'BUDGET_EXHAUSTED',
   'REJECTED',

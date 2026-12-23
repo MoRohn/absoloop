@@ -25,6 +25,7 @@ export interface LaunchEngine {
 export interface LaunchDelivery { id: string; label: string; blurb: string }
 
 export interface LaunchRequest {
+  previousLoopId?: string;
   objective: string;
   projectName: string;
   projectFolder: string;
@@ -212,6 +213,7 @@ export function LaunchModal({ launch, darkMode, dashboard }: {
         body: JSON.stringify({
           action: dashboard ? 'start' : 'submit',
           projectPath: request.projectPath,
+          previousLoopId: request.previousLoopId,
           submission: {
             objective: objective.trim(),
             projectName: projectName.trim() || '.',
@@ -522,6 +524,12 @@ export function LaunchModal({ launch, darkMode, dashboard }: {
             {dashboard && (
               <div style={{ fontSize: 12, color: muted, overflowWrap: 'anywhere' }}>
                 Project · {request.projectPath}
+                {request.previousLoopId && (
+                  <div style={{ color: text, marginTop: 8, lineHeight: 1.45 }}>
+                    AbsoLoop will archive the previous loop and start a new mission with
+                    fresh counters. Your project files stay in place.
+                  </div>
+                )}
               </div>
             )}
             {/* Mission recap */}

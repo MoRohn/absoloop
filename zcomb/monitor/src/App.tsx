@@ -450,10 +450,11 @@ export default function App() {
 
   const compactActive = viewMode === 'compact';
   const draft = metrics?.newMission;
-  const missionInput = draft && awaitingRun && !live && !atHumanGate && !extendMode
+  const missionInput = draft && (awaitingRun || draft.previousLoopId === metrics?.loopId)
+    && !live && !atHumanGate && !extendMode
     && launch.status !== 'pending' && launch.status !== 'submitted' ? (
       <MissionInput
-        key={draft.projectPath}
+        key={JSON.stringify([draft.projectPath, draft.previousLoopId])}
         request={draft}
         darkMode={darkMode}
         onStarted={markRunRestarting}
@@ -642,7 +643,7 @@ export default function App() {
       </header>
 
       {/* Objective / new-run banner — editable + highlighted during Extend */}
-      {!compactActive && missionInput ? missionInput : showObjectiveRow && (
+      {showObjectiveRow && (!missionInput || draft?.previousLoopId) && (
         <div
           className={extendMode ? 'extend-objective-banner' : undefined}
           style={{
@@ -910,7 +911,7 @@ export default function App() {
               )}
               {!awaitingRun && displayedObjective && (
                 <strong style={{ fontSize: 12, color: darkMode ? '#58a6ff' : '#0969da' }}>
-                  Mission objective
+                  {draft?.previousLoopId ? 'Previous objective' : 'Mission objective'}
                 </strong>
               )}
               {projectName && (
@@ -950,6 +951,8 @@ export default function App() {
           )}
         </div>
       )}
+
+      {!compactActive && missionInput}
 
       {/* Main Layout — collapsible sidebars, center fills remainder */}
       <div style={{
