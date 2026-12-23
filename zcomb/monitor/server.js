@@ -16,7 +16,7 @@ const PORT = Number(process.env.ZCOMB_PORT || process.env.PORT || 3141);
  * version, so UI builds never talk to a server missing newer endpoints.
  * Bump whenever the REST surface changes (e.g. new endpoints like /api/monitor).
  */
-const API_VERSION = 4;
+const API_VERSION = 5;
 
 /** Mutable binding — retargetable when a new Absoloop run/project activates. */
 let STATE_DIR = resolve(
@@ -26,9 +26,19 @@ let PROJECT_ROOT = process.env.ZCOMB_PROJECT
   ? resolve(process.env.ZCOMB_PROJECT)
   : resolve(STATE_DIR, '../../..');
 
-const ALLOWED_ACTIONS = new Set(['approve', 'resume', 'extend', 'report', 'abort']);
+const ALLOWED_ACTIONS = new Set(['approve', 'resume', 'extend', 'report', 'abort', 'restart']);
 
 app.use(express.json());
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+function localDashboard(req) {
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+    && ['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)
+    && (!req.headers.origin || req.headers.origin === `http://${req.headers.host}`);
+}
 
 // Serve static files from the built React app
 app.use(express.static(join(__dirname, 'dist')));
@@ -374,10 +384,13 @@ function runAbsoloopAction(action, extraArgs = []) {
   const project = resolveProjectRoot();
   const bin = resolveAbsoloopBin();
   const args = [action, '-C', project, ...extraArgs];
+  // Use the launcher's interpreter for bundled scripts, including on Windows.
+  const command = bin === 'absoloop' ? bin : (process.env.ZCOMB_PYTHON || process.env.PYTHON || 'python3');
+  if (bin !== 'absoloop') args.unshift(bin);
   const detached = action === 'resume' || action === 'extend';
 
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(bin, args, {
+    const child = spawn(command, args, {
       cwd: project,
       env: process.env,
       detached,
@@ -465,6 +478,12 @@ function syncDashboardBridge() {
 // API: Get all state in one call
 app.get('/api/state', (_req, res) => {
   const metrics = readStateFile('metrics.json');
+  if (metrics) {
+    metrics.projectPath = PROJECT_ROOT;
+    // A detached bridge from an older install may still be refreshing files.
+    metrics.resetId ??= readJsonFile(join(PROJECT_ROOT, '.absoloop', 'restart.json'))?.id || '';
+    if (metrics.newMission) metrics.newMission.resetId = metrics.resetId;
+  }
   if (metrics?.newMission && !matchesLaunchState(PROJECT_ROOT, metrics.newMission)) {
     // The runner may have checkpointed before the next bridge refresh.
     metrics.newMission = null;
@@ -702,6 +721,8 @@ app.get('/api/launch', (_req, res) => {
 // A dashboard opened without a waiting CLI owns the launch itself. The
 // browser may confirm the bridged directory, never choose a different cwd.
 const starting = new Set();
+const resetting = new Set();
+const preparing = new Set();
 
 function matchesLaunchState(project, draft) {
   const root = join(project, '.absoloop');
@@ -725,14 +746,13 @@ function startMission(req, res, submission) {
   const metrics = readStateFile('metrics.json');
   const draft = metrics?.newMission;
   const { objective, engine, model, delivery, projectName } = submission;
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
-      || !['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)
-      || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) {
+  if (!localDashboard(req)) {
     return res.status(403).json({ ok: false, error: 'Launch from the local Kanban dashboard.' });
   }
   if (!draft || draft.projectPath !== project || req.body.projectPath !== project
       || projectName !== '.' || metrics.live || metrics.awaitingApproval
       || req.body.previousLoopId !== draft.previousLoopId
+      || (req.body.resetId || '') !== (readJsonFile(join(absDir, 'restart.json'))?.id || '')
       || starting.has(project) || !matchesLaunchState(project, draft)) {
     return res.status(409).json({ ok: false, error: 'The project or run changed. Refresh the board before launching.' });
   }
@@ -756,6 +776,7 @@ function startMission(req, res, submission) {
     return res.status(500).json({ ok: false, error: err.message });
   }
   starting.add(project);
+  preparing.add(project);
   let stderr = '';
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1000); });
 
@@ -771,6 +792,7 @@ function startMission(req, res, submission) {
           || !state?.mission_id || state.mission_id !== runtime.mission_id) return;
     }
     clearInterval(timer);
+    preparing.delete(project);
     if (project === PROJECT_ROOT) syncDashboardBridge();
     res.json({ ok: true, status: 'launched' });
   };
@@ -785,6 +807,7 @@ function startMission(req, res, submission) {
     clearInterval(timer);
     clearInterval(refresh);
     starting.delete(project);
+    preparing.delete(project);
     if (res.headersSent) {
       if (project === PROJECT_ROOT) syncDashboardBridge();
       return;
@@ -797,6 +820,9 @@ function startMission(req, res, submission) {
 }
 
 app.post('/api/launch', (req, res) => {
+  if (resetting.has(PROJECT_ROOT)) {
+    return res.status(409).json({ ok: false, error: 'Restart already in progress.' });
+  }
   const action = String(req.body?.action || '').toLowerCase();
   const current = readLaunchState();
 
@@ -863,13 +889,13 @@ app.post('/api/launch', (req, res) => {
   res.json({ ok: true, status: 'submitted', submission });
 });
 
-// Mission quick actions → absoloop approve | resume | extend | report | abort
+// Mission quick actions delegate to the CLI, including factory reset.
 app.post('/api/actions/:action', async (req, res) => {
   const action = String(req.params.action || '').toLowerCase();
   if (!ALLOWED_ACTIONS.has(action)) {
     res.status(400).json({
       ok: false,
-      error: `Unknown action '${action}'. Allowed: approve, resume, extend, report, abort`,
+      error: `Unknown action '${action}'. Allowed: ${[...ALLOWED_ACTIONS].join(', ')}`,
     });
     return;
   }
@@ -883,6 +909,33 @@ app.post('/api/actions/:action', async (req, res) => {
     return;
   }
 
+  if (resetting.has(project)) {
+    return res.status(409).json({ ok: false, error: 'Restart already in progress.' });
+  }
+  if (action === 'restart') {
+    if (!localDashboard(req) || !req.is('application/json') || req.body?.confirmed !== true) {
+      return res.status(403).json({ ok: false, error: 'Confirm Restart on the local dashboard.' });
+    }
+    const metrics = readStateFile('metrics.json');
+    const resetId = readJsonFile(join(project, '.absoloop', 'restart.json'))?.id || '';
+    if (!metrics || req.body.projectPath !== project || req.body.resetId !== resetId
+        || req.body.loopId !== (metrics.loopId || '') || preparing.has(project)
+        || readLaunchState().status === 'submitted') {
+      return res.status(409).json({ ok: false, error: 'The project or loop changed. Refresh before restarting.' });
+    }
+    resetting.add(project);
+    try {
+      const result = await runAbsoloopAction('restart', [
+        '--yes', `--expected-loop=${req.body.loopId}`, `--expected-reset=${resetId}`,
+      ]);
+      if (!result.ok) return res.status(409).json({ ok: false, error: result.message });
+      return res.json({ ok: true, message: 'Ready for a new mission.' });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: err.message });
+    } finally {
+      resetting.delete(project);
+    }
+  }
   if (starting.has(project) && ['extend', 'resume'].includes(action)) {
     return res.status(409).json({ ok: false, error: 'A mission is starting.' });
   }

@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import type { Metrics } from '../../hooks/usePolling';
-import { triggerAction, type ActionName } from '../MissionControls';
+import { confirmRestart, triggerAction, type ActionName } from '../MissionControls';
 import { SettingsMenu } from '../SettingsMenu';
 import { ViewModeToggle } from './ViewModeToggle';
 import type { CompactTheme, RunActionState, RunStateInfo } from './runState';
@@ -124,6 +124,11 @@ const ICONS = {
       <path d="M6 8 H11 M6 10.5 H11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   ),
+  restart: (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 7a6 6 0 1 1 1.4 5M2 2v5h5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   abort: (
     <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
       <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
@@ -132,7 +137,7 @@ const ICONS = {
 };
 
 /**
- * 48px compact command-center header: brand + run state, consolidated
+ * Compact command-center header: brand + run state, consolidated
  * progress cluster, and the contextual action zone. The header body doubles
  * as the drag handle (interactive elements are excluded by the drag hook).
  */
@@ -146,7 +151,7 @@ export function CompactHeader({
   doneTasks,
   totalTasks,
   elapsed,
-  narrow,
+  width,
   onDragStart,
   onToggleView,
   onThemeChange,
@@ -163,8 +168,7 @@ export function CompactHeader({
   doneTasks: number;
   totalTasks: number;
   elapsed: string;
-  /** Below ~900px the action labels shrink to keep 32px hit targets. */
-  narrow: boolean;
+  width: number;
   onDragStart: (e: React.PointerEvent) => void;
   onToggleView: () => void;
   onThemeChange: (dark: boolean) => void;
@@ -172,6 +176,8 @@ export function CompactHeader({
   onRunRestarting: (note?: string) => void;
   onRefresh: () => void;
 }) {
+  const narrow = width < 900;
+  const stacked = width < 680;
   const [busy, setBusy] = useState<ActionName | null>(null);
   const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -190,10 +196,16 @@ export function CompactHeader({
       );
       if (!confirmed) return;
     }
+    const restart = action === 'restart' ? confirmRestart(metrics) : undefined;
+    if (restart === null) return;
     setBusy(action);
     setFlash(null);
     try {
-      const result = await triggerAction(action);
+      const result = await triggerAction(action, restart);
+      if (action === 'restart' && result.ok) {
+        onRefresh();
+        return;
+      }
       setFlash({ ok: result.ok, text: result.message });
       if (action === 'resume' && result.ok) onRunRestarting();
       if (action === 'approve' || action === 'abort' || action === 'report') onRefresh();
@@ -230,9 +242,10 @@ export function CompactHeader({
       style={{
         display: 'flex',
         alignItems: 'center',
-        gap: 10,
-        height: 48,
-        padding: '0 8px 0 12px',
+        flexWrap: stacked ? 'wrap' : 'nowrap',
+        gap: stacked ? 6 : 10,
+        minHeight: 48,
+        padding: stacked ? '6px 8px' : '0 8px 0 12px',
         background: theme.headerBg,
         borderBottom: `1px solid ${theme.border}`,
         borderRadius: '16px 16px 0 0',
@@ -357,8 +370,10 @@ export function CompactHeader({
         alignItems: 'center',
         gap: 6,
         flexShrink: 0,
-        borderLeft: `1px solid ${theme.borderSoft}`,
-        paddingLeft: 8,
+        flexBasis: stacked ? '100%' : 'auto',
+        justifyContent: stacked ? 'space-between' : undefined,
+        borderLeft: stacked ? 'none' : `1px solid ${theme.borderSoft}`,
+        paddingLeft: stacked ? 0 : 8,
       }}>
         {showApprove && (
           <ActionButton
@@ -411,6 +426,16 @@ export function CompactHeader({
             ? 'Stop the live loop now (absoloop abort)'
             : 'Abort is available while the loop is running'}
           onClick={() => void run('abort')}
+          theme={theme}
+        />
+        <ActionButton
+          label={!narrow || (stacked && width >= 400) ? 'Restart' : ''}
+          icon={ICONS.restart}
+          tone="neutral"
+          enabled={Boolean(metrics?.projectPath) && busy == null}
+          busy={busy === 'restart'}
+          title="Restart AbsoLoop and clear this project's mission history"
+          onClick={() => void run('restart')}
           theme={theme}
         />
         <ViewModeToggle

@@ -263,7 +263,7 @@ export function CompactMonitor({
             doneTasks={doneTasks}
             totalTasks={totalTasks}
             elapsed={elapsed}
-            narrow={rect.w < 900}
+            width={rect.w}
             onDragStart={win.startDrag}
             onToggleView={requestFull}
             onThemeChange={onThemeChange}

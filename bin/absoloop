@@ -6,7 +6,7 @@ auditable cycles. Two surfaces share this entry point:
 
   Mission loop (default)
       Briefing → scaffold → /goal contract → scripts/absoloop-run
-      Lifecycle: status, watch, report, approve/reject, resume/extend, abort
+      Lifecycle: status, watch, report, approve/reject, resume/extend, abort, restart
 
   Multi-provider harness
       doctor, providers, run, build, review, inspect, apply, cancel, config
@@ -2293,7 +2293,7 @@ _RESTART_WIPE_DIRS = (
     "tmp",
     "runs",
     "worktrees",
-    "zcomb",
+    "reports",
 )
 
 
@@ -2307,12 +2307,31 @@ def factory_reset_project(abs_dir: pathlib.Path) -> list[str]:
             wiped.append(name)
     for name in _RESTART_WIPE_DIRS:
         path = abs_dir / name
-        if path.exists():
-            shutil.rmtree(path, ignore_errors=True)
-            wiped.append(f"{name}/")
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path)
+        else:
+            continue
+        wiped.append(f"{name}/")
+    # Keep explicit UI preferences and the server's open log on Windows.
+    dashboard = abs_dir / "zcomb"
+    if dashboard.is_symlink():
+        raise OSError("Refusing to reset through a linked dashboard directory")
+    if dashboard.is_dir():
+        for path in dashboard.iterdir():
+            if path.name in ("ui-settings.json", "dashboard.log"):
+                continue
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+            wiped.append(f"zcomb/{path.name}")
+        if not any(dashboard.iterdir()):
+            dashboard.rmdir()
     # Schedule definitions stay; fire history is past absoloop activity.
     history = abs_dir / "schedules" / "history.jsonl"
-    if history.is_file():
+    if not history.parent.is_symlink() and history.is_file():
         history.unlink(missing_ok=True)
         wiped.append("schedules/history.jsonl")
     return wiped
@@ -2334,6 +2353,9 @@ def restart_command(argv: list[str]) -> int:
                         help="project directory (default: current directory)")
     parser.add_argument("-y", "--yes", action="store_true",
                         help="skip confirmation prompt")
+    # The dashboard confirms a particular project snapshot, never a later run.
+    parser.add_argument("--expected-loop", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-reset", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     target = pathlib.Path(args.project).expanduser().resolve()
@@ -2343,6 +2365,14 @@ def restart_command(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
 
+    if abs_dir.is_symlink() or (abs_dir / "zcomb").is_symlink():
+        print("error: refusing to reset a linked mission directory", file=sys.stderr)
+        return 1
+
+    _ensure_harness_path()
+    from absoloop_harness import zcomb
+    previous_reset = zcomb.reset_id(target)
+    loop_id = str(load_runtime(target).get("loop_id") or "")
     monitor = load_monitor(target)
     live = monitor_is_live(monitor)
     pid = monitor.get("pid") if isinstance(monitor.get("pid"), int) else None
@@ -2356,8 +2386,8 @@ def restart_command(argv: list[str]) -> int:
         if live and pid:
             extra = f" A live loop (pid {pid}) will be stopped first."
         prompt = (
-            f"Factory reset will delete all mission runs, objectives, ledger, "
-            f"and reports under {abs_dir}.{extra} Continue? [y/N] "
+            f"Factory reset will permanently delete mission history, objectives, "
+            f"checkpoints, reports and worktrees under {abs_dir}.{extra} Continue? [y/N] "
         )
         try:
             answer = input(prompt).strip().lower()
@@ -2368,18 +2398,40 @@ def restart_command(argv: list[str]) -> int:
             print("Restart cancelled.")
             return 1
 
-    if live and pid and pid_alive(pid):
-        signaled = terminate_mission_pid(pid)
-        if pid_alive(pid):
-            print(f"warning: runner pid {pid} is still alive after signal — "
-                  f"continuing with wipe", file=sys.stderr)
-        elif signaled:
-            print(f"signaled runner pid {pid}")
-    elif live:
-        print("warning: monitor looked live but pid is gone — wiping anyway",
-              file=sys.stderr)
+    try:
+        with zcomb.dashboard_lock(target):
+            # Re-read after confirmation. Never erase a new or still-running loop.
+            current = load_monitor(target)
+            if (current.get("pid") != pid or current.get("loop_id") != monitor.get("loop_id")
+                    or str(load_runtime(target).get("loop_id") or "") != loop_id
+                    or args.expected_loop not in (None, loop_id)
+                    or zcomb.reset_id(target) != previous_reset
+                    or args.expected_reset not in (None, previous_reset)):
+                print("error: the mission changed. Review it before restarting.", file=sys.stderr)
+                return 1
+            if args.expected_loop is not None and zcomb._active_restart_marker(abs_dir):
+                print("error: a loop is starting. Retry after it starts.", file=sys.stderr)
+                return 1
+            if live and pid and pid_alive(pid):
+                terminate_mission_pid(pid)
+                if pid_alive(pid):
+                    print(f"error: runner pid {pid} is still alive. History kept.", file=sys.stderr)
+                    return 2
+                print(f"signaled runner pid {pid}")
+            elif not live and monitor_is_live(current):
+                print("error: a runner became active. Retry restart.", file=sys.stderr)
+                return 1
 
-    wiped = factory_reset_project(abs_dir)
+            dashboard = zcomb.project_state_dir(target)
+            attached = (dashboard / "metrics.json").is_file()
+            wiped = factory_reset_project(abs_dir)
+            # A fresh ID also resets browser drafts on an already idle board.
+            zcomb.record_reset(target)
+            if attached:
+                zcomb.publish_state_locked(target)
+    except OSError as exc:
+        print(f"error: restart incomplete ({exc})", file=sys.stderr)
+        return 1
     if wiped:
         print(f"factory reset complete — removed {len(wiped)} item(s) "
               f"under {abs_dir}:")

@@ -26,6 +26,7 @@ export interface LaunchDelivery { id: string; label: string; blurb: string }
 
 export interface LaunchRequest {
   previousLoopId?: string;
+  resetId?: string;
   objective: string;
   projectName: string;
   projectFolder: string;
@@ -65,16 +66,16 @@ export function useLaunch() {
   }, []);
 
   useEffect(() => {
-    void fetchLaunch();
+    let stopped = false;
     let id = 0;
     const tick = () => {
       id = window.setTimeout(async () => {
         await fetchLaunch();
-        tick();
+        if (!stopped) tick();
       }, activeRef.current ? 900 : 2500);
     };
-    tick();
-    return () => window.clearTimeout(id);
+    void fetchLaunch().then(() => { if (!stopped) tick(); });
+    return () => { stopped = true; window.clearTimeout(id); };
   }, [fetchLaunch]);
 
   return { launch, refresh: fetchLaunch };
@@ -214,6 +215,7 @@ export function LaunchModal({ launch, darkMode, dashboard }: {
           action: dashboard ? 'start' : 'submit',
           projectPath: request.projectPath,
           previousLoopId: request.previousLoopId,
+          resetId: request.resetId,
           submission: {
             objective: objective.trim(),
             projectName: projectName.trim() || '.',

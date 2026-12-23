@@ -35,6 +35,7 @@ export function MissionInput({ request, darkMode, onStarted }: {
       <textarea
         id="mission-objective"
         ref={input}
+        autoFocus={Boolean(request.resetId && !request.previousLoopId)}
         rows={2}
         required
         placeholder="What should AbsoLoop accomplish in this loop?"

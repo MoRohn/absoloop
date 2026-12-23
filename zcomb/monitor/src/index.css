@@ -492,6 +492,10 @@ textarea:focus-visible {
 }
 
 /* Idle boards use the objective strip for the first mission. */
+@media (max-width: 1400px) {
+  .loop-controls-label { display: none; }
+}
+
 .mission-input {
   --field: #0d1117;
   --edge: #30363d;

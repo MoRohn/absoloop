@@ -86,6 +86,9 @@ export function deriveRunState(
 ): RunStateInfo {
   const status = String(metrics?.status || '').trim().toUpperCase();
   const live = Boolean(metrics?.live);
+  if (status === 'IDLE') {
+    return { id: 'idle', label: 'Idle', color: ACCENT.gray, tone: 'neutral' };
+  }
   if (metrics?.awaitingRun) {
     return { id: 'waiting', label: 'Waiting for run', color: ACCENT.blue, tone: 'active' };
   }

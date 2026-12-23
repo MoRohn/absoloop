@@ -44,6 +44,19 @@ starts with fresh counters, history and completion criteria. Use **Resume** or
 **Extend** to continue the existing work instead. A live run or pending
 approval keeps new launches disabled.
 
+## Restart with a blank board
+
+Choose **Restart** in the full or compact monitor, or run `absoloop restart -C ./my-mission`.
+Confirm the project path before continuing. Restart stops the live loop and
+permanently clears the project's AbsoLoop mission history, including archived
+runs, reports, messages, checkpoints, managed worktrees and schedule history.
+Project source files, schedule definitions and dashboard preferences stay in place.
+
+Open dashboards clear their cards, dialogs, filters and drafts on the next
+refresh and focus the empty **Mission objective** field. Restart leaves the
+project idle until you launch a mission. To stop work and keep the checkpoint
+for later, use **Abort**.
+
 ## Switching to the terminal Watcher
 
 The gear menu (top right) has a **Monitor** setting with two options:

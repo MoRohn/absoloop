@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Metrics } from '../hooks/usePolling';
 
-export type ActionName = 'approve' | 'resume' | 'extend' | 'report' | 'abort';
+export type ActionName = 'approve' | 'resume' | 'extend' | 'report' | 'abort' | 'restart';
 
 interface MissionControlsProps {
   metrics?: Metrics | null;
@@ -21,7 +21,7 @@ interface MissionControlsProps {
 
 export async function triggerAction(
   action: ActionName,
-  body?: { note?: string },
+  body?: { note: string } | { confirmed: true; projectPath: string; loopId: string; resetId: string },
 ): Promise<{ ok: boolean; message: string }> {
   const res = await fetch(`/api/actions/${action}`, {
     method: 'POST',
@@ -34,7 +34,7 @@ export async function triggerAction(
   } catch {
     payload = {};
   }
-  if (!res.ok || payload.ok === false) {
+  if (!res.ok || payload.ok !== true) {
     return {
       ok: false,
       message: payload.error || payload.message || `Failed to ${action} (HTTP ${res.status})`,
@@ -43,6 +43,17 @@ export async function triggerAction(
   return {
     ok: true,
     message: payload.message || (payload.detached ? `Started ${action}` : `${action} done`),
+  };
+}
+
+/** Both layouts confirm the same destructive CLI operation for the displayed project. */
+export function confirmRestart(metrics?: Metrics | null) {
+  const projectPath = metrics?.projectPath;
+  if (!projectPath || !window.confirm(
+    `Restart AbsoLoop in ${projectPath}?\n\nThis stops any live loop and permanently deletes all mission history, including objectives, messages, checkpoints, reports and AbsoLoop worktrees.\n\nProject files and preferences stay in place. You’ll return to a blank mission.`,
+  )) return null;
+  return {
+    confirmed: true as const, projectPath, loopId: metrics.loopId || '', resetId: metrics.resetId || '',
   };
 }
 
@@ -86,6 +97,7 @@ export function MissionControls({
   const resumeMenuEnabled = !busy && hasMission && !live && !awaitingRun
     && !atHumanGate && status !== 'STARTING' && !extendMode;
   const reportEnabled = !busy && hasMission && !awaitingRun;
+  const restartEnabled = !busy && Boolean(metrics?.projectPath);
   const abortEnabled = !busy && hasMission && runningLike && !awaitingRun && !atHumanGate;
 
   useEffect(() => {
@@ -122,11 +134,17 @@ export function MissionControls({
       if (!confirmed) return;
     }
 
+    const restart = action === 'restart' ? confirmRestart(metrics) : undefined;
+    if (restart === null) return;
     setBusy(action);
     setFlash(null);
     setMenuOpen(false);
     try {
-      const result = await triggerAction(action);
+      const result = await triggerAction(action, restart);
+      if (action === 'restart' && result.ok) {
+        onRefresh?.();
+        return;
+      }
       setFlash({ ok: result.ok, text: result.message });
       if (action === 'resume' && result.ok) {
         onRunRestarting?.();
@@ -215,7 +233,7 @@ export function MissionControls({
       marginLeft: 4,
       flexWrap: 'wrap',
     }}>
-      <span style={{
+      <span className="loop-controls-label" style={{
         fontSize: 10,
         fontWeight: 700,
         letterSpacing: '0.08em',
@@ -513,8 +531,19 @@ export function MissionControls({
         {busy === 'abort' ? '…' : 'Abort'}
       </button>
 
+      <button
+        type="button"
+        disabled={!restartEnabled}
+        title="Stop the loop and clear all AbsoLoop mission history in this project"
+        onClick={() => void run('restart')}
+        style={outlineBtn(restartEnabled)}
+      >
+        {busy === 'restart' ? 'Restarting…' : 'Restart'}
+      </button>
+
       {flash && (
         <span
+          role="status"
           style={{
             fontSize: 11,
             color: flash.ok ? '#3fb950' : '#f85149',

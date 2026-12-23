@@ -132,6 +132,8 @@ export interface Metrics {
   awaitingApproval?: boolean;
   runKey?: string;
   projectName?: string;
+  projectPath?: string;
+  resetId?: string;
   /** Unix seconds — mission wall-clock start (stable across polls). */
   startedAt?: number | null;
   /** Unix seconds — when terminal; freezes the header elapsed timer. */
@@ -345,6 +347,9 @@ export function usePolling(intervalMs: number = 3000) {
   const [lastUpdate, setLastUpdate] = useState<number | null>(null);
   const [consecutiveErrors, setConsecutiveErrors] = useState(0);
   const [runEpoch, setRunEpoch] = useState(0);
+  const requested = useRef(0);
+  const accepted = useRef(0);
+  const dashboard = useRef('');
   const prevRunKey = useRef<string>('');
   const restartHold = useRef<RestartHold | null>(null);
   const burstTimers = useRef<number[]>([]);
@@ -355,10 +360,21 @@ export function usePolling(intervalMs: number = 3000) {
   }, []);
 
   const fetchState = useCallback(async () => {
+    const request = ++requested.current;
     try {
-      const res = await fetch('/api/state');
+      const res = await fetch('/api/state', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: AppState = await res.json();
+      // A slow pre-reset response must never repaint a cleared board.
+      if (request < accepted.current) return;
+      accepted.current = request;
+      const identity = JSON.stringify([data.project, data.metrics?.resetId]);
+      if (identity !== dashboard.current) {
+        dashboard.current = identity;
+        restartHold.current = null;
+        clearBurstTimers();
+        prevRunKey.current = '';
+      }
       const hold = restartHold.current;
       const now = Date.now();
 
@@ -405,6 +421,7 @@ export function usePolling(intervalMs: number = 3000) {
       setLastUpdate(Date.now());
       setConsecutiveErrors(0);
     } catch (e: any) {
+      if (request < accepted.current) return;
       setError(e.message);
       setConsecutiveErrors(prev => prev + 1);
     }
@@ -436,7 +453,9 @@ export function usePolling(intervalMs: number = 3000) {
    * writes awaitingRun=true). Holds off stale COMPLETED polls and burst-
    * polls until the new loop identity arrives.
    */
+  const currentDashboard = dashboard.current;
   const markRunRestarting = useCallback((note?: string) => {
+    if (dashboard.current !== currentDashboard) return;
     setRunEpoch(epoch => epoch + 1);
     setState(prev => {
       if (!prev) return prev;
@@ -455,7 +474,7 @@ export function usePolling(intervalMs: number = 3000) {
     });
     scheduleBurstPolls();
     void fetchState();
-  }, [fetchState, scheduleBurstPolls]);
+  }, [fetchState, scheduleBurstPolls, currentDashboard]);
 
   const connectionHealth: 'connected' | 'degraded' | 'disconnected' =
     consecutiveErrors === 0 ? 'connected' :

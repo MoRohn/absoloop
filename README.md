@@ -118,7 +118,7 @@ absoloop approve                   # accept at the human gate
 absoloop reject "use the v2 API"   # steer the next iteration
 absoloop resume · extend
 absoloop abort                     # stop a live loop
-absoloop restart                   # factory reset: wipe runs/objectives (asks first)
+absoloop restart                   # same as Restart in ZComb, clears mission history after confirmation
 absoloop schedule add|tick|daemon  # cron / interval triggers (never auto-approves)
 ```
 

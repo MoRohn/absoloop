@@ -19,12 +19,14 @@ URL: http://localhost:3141. See ``zcomb/README.md``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
 import os
 import pathlib
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -40,7 +42,7 @@ DEFAULT_PORT = 3141
 # report an older (or no) version on /api/health are replaced instead of
 # retargeted, so the UI never hits 404s on newer endpoints. Keep in sync
 # with API_VERSION in zcomb/monitor/server.js.
-DASHBOARD_API_VERSION = 4
+DASHBOARD_API_VERSION = 5
 HEARTBEAT_STALE_SECONDS = 90
 # A spawned teammate is shown "active" while the mission is live and its
 # spawn event is younger than this; afterwards it flips to "done".
@@ -2754,6 +2756,8 @@ def build_bridge_state(project: pathlib.Path) -> dict:
         mission_id = ""
         loop_id = ""
         status = "IDLE"
+        teammates = {}
+        live_events = []
         past_run_tasks = []
         report_tasks = []
     elif awaiting:
@@ -2830,7 +2834,7 @@ def build_bridge_state(project: pathlib.Path) -> dict:
             "message": message[:240],
         })
 
-    if awaiting:
+    if awaiting and status != "IDLE":
         activity = [{
             "timestamp": now,
             "agentId": builder_id,
@@ -2842,7 +2846,7 @@ def build_bridge_state(project: pathlib.Path) -> dict:
                 + (f": {objective[:140]}" if objective else "")
             ),
         }]
-    elif not activity:
+    elif not activity and status != "IDLE":
         activity.append({
             "timestamp": now,
             "agentId": builder_id,
@@ -2930,6 +2934,7 @@ def build_bridge_state(project: pathlib.Path) -> dict:
             "awaitingRun": awaiting,
             "awaitingApproval": bool(awaiting_approval),
             "runKey": run_key,
+            "resetId": reset_id(project),
             "projectName": project_name,
             # Mission wall-clock anchors for the header elapsed timer.
             "startedAt": started if started > 0 and not awaiting else None,
@@ -3315,14 +3320,44 @@ def _bridge_settings(
     }
 
 
+def reset_id(project: pathlib.Path) -> str:
+    return str(_read_json(project / ".absoloop" / "restart.json").get("id") or "")
+
+
+def record_reset(project: pathlib.Path) -> None:
+    _atomic_write(project / ".absoloop" / "restart.json", {"id": secrets.token_hex(16)})
+
+
+@contextlib.contextmanager
+def dashboard_lock(project: pathlib.Path):
+    """Serialize bridge snapshots with factory reset across CLI processes."""
+    root = project / ".absoloop"
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".dashboard.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        # Closing the descriptor releases the lock even on process exit.
+        yield
+
+
 def sync_state(project: pathlib.Path, state_dir: Optional[pathlib.Path] = None) -> pathlib.Path:
     """Write bridged ZComb state for `project`. Returns the state directory."""
+    with dashboard_lock(project):
+        return publish_state_locked(project, state_dir)
+
+
+def publish_state_locked(project: pathlib.Path, state_dir: Optional[pathlib.Path] = None) -> pathlib.Path:
+    """Publish a complete snapshot while holding dashboard_lock."""
     out = state_dir or project_state_dir(project)
     out.mkdir(parents=True, exist_ok=True)
     bridged = build_bridge_state(project)
     _atomic_write(out / "agents.json", bridged["agents"])
     _atomic_write(out / "tasks.json", bridged["tasks"])
-    _atomic_write(out / "metrics.json", bridged["metrics"])
     _atomic_write(out / "risk-analysis.json", bridged["riskAnalysis"])
     _atomic_write(out / "run-results.json", bridged.get("runResults") or {
         "available": False,
@@ -3337,14 +3372,16 @@ def sync_state(project: pathlib.Path, state_dir: Optional[pathlib.Path] = None) 
     tmp.write_text(body, encoding="utf-8")
     tmp.replace(activity_path)
 
-    # Keep a durable twin of the objective dropdown under .absoloop/reports/.
-    metrics = bridged.get("metrics") or {}
-    write_objectives_archive(
-        project,
-        metrics.get("objectiveHistory") or [],
-        displayed_text=str(metrics.get("displayedObjective") or ""),
-        project_name=str(metrics.get("projectName") or project.name),
-    )
+    # Publish the reset ID only once every old panel has been replaced.
+    metrics = bridged["metrics"]
+    if metrics["status"] != "IDLE":
+        write_objectives_archive(
+            project,
+            metrics.get("objectiveHistory") or [],
+            displayed_text=str(metrics.get("displayedObjective") or ""),
+            project_name=str(metrics.get("projectName") or project.name),
+        )
+    _atomic_write(out / "metrics.json", metrics)
     return out
 
 
@@ -3736,9 +3773,18 @@ def wait_for_web_briefing(state_dir: pathlib.Path,
     ``{"status": "aborted"}`` (and marks the file so the UI closes).
     """
     last_beat = 0.0
+    project = state_dir.parent.parent.parent
+    initial_reset = reset_id(project)
     try:
         while True:
             data = read_launch_state(state_dir)
+            if not data and state_dir == project_state_dir(project):
+                # The CLI can remove launch.json just before publishing the
+                # reset ID. Wait out that write before deciding it was lost.
+                with dashboard_lock(project):
+                    data = read_launch_state(state_dir)
+            if reset_id(project) != initial_reset:
+                return {"status": "cancelled"}
             status = str(data.get("status") or "")
             if status in ("submitted", "cancelled"):
                 return data

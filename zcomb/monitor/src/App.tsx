@@ -193,10 +193,18 @@ function CollapsedRail({ label, side, count, onExpand, darkMode, mutedColor, bor
 }
 
 export default function App() {
+  const polling = usePolling(3000);
+  const state = polling.state;
+  // One boundary for both layouts, portals, focus, drafts and action feedback.
+  const key = JSON.stringify([state?.project, state?.metrics?.resetId]);
+  return <Dashboard key={key} {...polling} />;
+}
+
+function Dashboard(polling: ReturnType<typeof usePolling>) {
   const {
     state, error,
     runEpoch, markRunRestarting, refreshNow,
-  } = usePolling(3000);
+  } = polling;
   const [darkMode, setDarkMode] = useState(() => {
     const stored = localStorage.getItem('zc-theme');
     if (stored === 'light') return false;
@@ -299,7 +307,8 @@ export default function App() {
     if (IS_COMPACT_WINDOW) return;
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== window.location.origin) return;
-      if (e.data?.type === 'zc-open-extend') {
+      if (e.data?.type === 'zc-open-extend' && e.data.project === state?.project
+          && e.data.resetId === state?.metrics?.resetId) {
         setViewModePersisted('full');
         openExtendEditor();
       }
@@ -1187,7 +1196,9 @@ export default function App() {
           if (IS_COMPACT_WINDOW) {
             try {
               if (window.opener && !window.opener.closed) {
-                window.opener.postMessage({ type: 'zc-open-extend' }, window.location.origin);
+                window.opener.postMessage({
+                  type: 'zc-open-extend', project: state?.project, resetId: metrics?.resetId,
+                }, window.location.origin);
               }
             } catch {
               /* opener gone — switchToFull falls back to in-window full board */
